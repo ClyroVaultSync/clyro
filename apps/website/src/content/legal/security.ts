@@ -9,7 +9,7 @@ export const securityDocument: LegalDocument = {
   title: 'Security',
   subtitle:
     'How Clyro protects your vault, what it deliberately cannot do, and how to report a vulnerability.',
-  lastUpdated: '2026-08-18',
+  lastUpdated: '2026-12-25',
   sections: [
     {
       id: 'model',
@@ -65,7 +65,7 @@ export const securityDocument: LegalDocument = {
       blocks: [
         {
           kind: 'p',
-          text: 'You pick one storage provider. The Local Sync Server runs on hardware you control and authenticates the extension with a pairing token, so other software on the same machine cannot read or overwrite the vault; localhost is not treated as a trust boundary. Google Drive and Dropbox each hold a single encrypted file in your own account.'
+          text: 'You pick one storage provider. The Local Sync Server runs on your own computer, answers only that computer, and authenticates the extension with a pairing token, so web pages and other browser extensions cannot read or overwrite the vault. Another program already running on your computer could still reach the stored file, but the vault in it is encrypted. Google Drive and Dropbox each hold a single encrypted file in your own account.'
         },
         {
           kind: 'p',

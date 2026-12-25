@@ -422,6 +422,7 @@ The Local Sync Server is not a Clyro-run service — each user runs their own in
 - The server additionally enforces an Origin allowlist, which holds only the Clyro extension unless `ALLOWED_ORIGINS` replaces it for development.
 - Both checks run before the request body is read, so an unpaired caller can't make the server hold a large one.
 - Pairing itself (`POST /api/v1/pairing/initiate`, the one endpoint that needs no token) requires an allowlisted `Origin` to be *present*. Web pages and other browser extensions always send their own origin, so they cannot obtain a token. The server is always running once installed, which is why this is stricter than the vault routes, where a missing `Origin` on a GET is tolerated.
+- None of this stops another program already running on the same computer. It can set any header, and it could copy or delete `clyro.db` directly. What it finds there is the encrypted vault.
 
 ## What the Local Sync Server Never Does
 
