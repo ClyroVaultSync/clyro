@@ -66,6 +66,23 @@
   padding: 0.6em 1em;
 }
 
+/* Phones: three items and the logo have to fit in 320px. The font size is on the
+   container so the animated copy of the active label (.effect.text) matches. */
+@media (width < 40rem) {
+  .gooey-nav-container {
+    font-size: 0.875rem;
+  }
+
+  .gooey-nav-container nav ul {
+    gap: 0;
+    padding: 0;
+  }
+
+  .gooey-nav-container nav ul li a {
+    padding: 0.75em 0.8em;
+  }
+}
+
 .gooey-nav-container nav ul li:focus-within:has(:focus-visible) {
   box-shadow: 0 0 0.5px 1.5px white;
 }
