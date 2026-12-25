@@ -162,7 +162,7 @@ class TrayApp : ApplicationContext
 
         if (recentFailures.Count >= MaxFailures)
         {
-            ShowFailure("Another program may be using port " + Port + ". Right-click the Clyro icon to open the log or try again.");
+            ShowFailure("Often another program is using port " + Port + "; the log has the actual reason. Right-click the Clyro icon to open it or try again.");
             return;
         }
 

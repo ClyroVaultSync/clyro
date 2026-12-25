@@ -4,6 +4,9 @@ import { createVaultSchema, updateVaultSchema } from '../services/vaultValidatio
 import { db } from '../db';
 import { successResponse, errorResponse } from '../utils/response';
 
+// Fastify's default of 1 MiB is only a few thousand passwords, which an import can exceed.
+const VAULT_BODY_LIMIT = 16 * 1024 * 1024;
+
 interface VaultRow {
   id: number;
   encrypted_vault: string;
@@ -66,7 +69,7 @@ export default async function vaultRoutes(fastify: FastifyInstance) {
   });
 
   // POST /api/v1/vault
-  fastify.post('/', async (request, reply) => {
+  fastify.post('/', { bodyLimit: VAULT_BODY_LIMIT }, async (request, reply) => {
     try {
       const parsed = createVaultSchema.parse(request.body);
 
@@ -91,17 +94,24 @@ export default async function vaultRoutes(fastify: FastifyInstance) {
   });
 
   // PUT /api/v1/vault
-  fastify.put('/', async (request, reply) => {
+  fastify.put('/', { bodyLimit: VAULT_BODY_LIMIT }, async (request, reply) => {
     try {
       const parsed = updateVaultSchema.parse(request.body);
 
-      const existing = getVault();
-      if (!existing) {
-        return reply.status(404).send(errorResponse('NOT_FOUND', 'No vault exists on this server. Use POST to create one first.'));
-      }
+      // Optimistic concurrency control: the version check and the write are one statement, so no other
+      // write can land between them. The salt is left alone; it never changes after creation.
+      const now = new Date().toISOString();
+      const { changes } = db.prepare(
+        `UPDATE vault SET encrypted_vault = ?, vault_version = ?, last_modified = ?, updated_at = ?
+         WHERE id = 1 AND vault_version < ?`
+      ).run(parsed.encryptedVault, parsed.vaultVersion, now, now, parsed.vaultVersion);
 
-      // Optimistic concurrency control: reject stale updates
-      if (parsed.vaultVersion <= existing.vault_version) {
+      if (!changes) {
+        const existing = getVault();
+        if (!existing) {
+          return reply.status(404).send(errorResponse('NOT_FOUND', 'No vault exists on this server. Use POST to create one first.'));
+        }
+
         return reply.status(409).send(errorResponse(
           'CONFLICT',
           'Version conflict: your vault version is out of date.',
@@ -111,11 +121,6 @@ export default async function vaultRoutes(fastify: FastifyInstance) {
           }
         ));
       }
-
-      const now = new Date().toISOString();
-      db.prepare(
-        `UPDATE vault SET encrypted_vault = ?, vault_version = ?, last_modified = ?, updated_at = ? WHERE id = 1`
-      ).run(parsed.encryptedVault, parsed.vaultVersion, now, now);
 
       return reply.status(200).send(successResponse(serializeVault(getVault()!)));
     } catch (error) {

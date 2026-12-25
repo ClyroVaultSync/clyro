@@ -153,10 +153,11 @@ vite.config.ts.timestamp-*
 apps/extension/clyro-extension-key.pem
 
 # Local Sync Server's bundled SQLite database (runtime data, created on first launch — never commit
-# a user's actual vault) and its WAL/SHM sidecar files
+# a user's actual vault) and its journal files
 apps/backend/*.db
 apps/backend/*.db-wal
 apps/backend/*.db-shm
+apps/backend/*.db-journal
 
 # Local Sync Server's Windows build output (installer, packed exes, intermediates) from
 # `pnpm --filter @clyro/backend package:win`

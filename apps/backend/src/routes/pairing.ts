@@ -4,7 +4,7 @@ import { requireAllowedOrigin } from '../plugins/auth';
 import { successResponse } from '../utils/response';
 
 export default async function pairingRoutes(fastify: FastifyInstance) {
-  fastify.addHook('preHandler', requireAllowedOrigin);
+  fastify.addHook('onRequest', requireAllowedOrigin);
 
   // POST /api/v1/pairing/initiate
   fastify.post('/initiate', async (_request, reply) => {

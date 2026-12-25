@@ -2,10 +2,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { errorResponse } from '../utils/response';
 import { verifyPairingToken } from '../services/pairingTokens';
 
-const DEFAULT_ALLOWED_ORIGINS = [
-  'http://localhost:3000',
-  'chrome-extension://cdaicnajdmjjdmghjblobeegdbdniiif',
-];
+// Only the Clyro extension calls this server; the website never does. ALLOWED_ORIGINS replaces this list.
+const DEFAULT_ALLOWED_ORIGINS = ['chrome-extension://cdaicnajdmjjdmghjblobeegdbdniiif'];
 
 function getAllowedOrigins(): string[] {
   const configured = process.env.ALLOWED_ORIGINS;

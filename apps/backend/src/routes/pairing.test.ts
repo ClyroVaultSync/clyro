@@ -1,12 +1,11 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import fastify from 'fastify';
-import pairingRoutes from './pairing';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { buildApp } from '../app';
 import { db } from '../db';
 
 const ALLOWED_ORIGIN = 'chrome-extension://cdaicnajdmjjdmghjblobeegdbdniiif';
 
 describe('Pairing Routes', () => {
-  let app: ReturnType<typeof fastify>;
+  let app: ReturnType<typeof buildApp>;
 
   function initiate(headers: Record<string, string> = { origin: ALLOWED_ORIGIN }) {
     return app.inject({ method: 'POST', url: '/api/v1/pairing/initiate', headers });
@@ -14,9 +13,12 @@ describe('Pairing Routes', () => {
 
   beforeEach(async () => {
     db.exec('DELETE FROM pairing_tokens;');
-    app = fastify();
-    app.register(pairingRoutes, { prefix: '/api/v1/pairing' });
+    app = buildApp();
     await app.ready();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   describe('POST /initiate', () => {
@@ -57,6 +59,14 @@ describe('Pairing Routes', () => {
 
       expect(response.statusCode).toBe(401);
       expect(db.prepare('SELECT COUNT(*) AS n FROM pairing_tokens').get()).toEqual({ n: 0 });
+    });
+
+    it('accepts localhost:3000 only when ALLOWED_ORIGINS lists it', async () => {
+      expect((await initiate({ origin: 'http://localhost:3000' })).statusCode).toBe(401);
+
+      vi.stubEnv('ALLOWED_ORIGINS', `http://localhost:3000, ${ALLOWED_ORIGIN}`);
+      expect((await initiate({ origin: 'http://localhost:3000' })).statusCode).toBe(200);
+      expect((await initiate()).statusCode).toBe(200);
     });
   });
 });

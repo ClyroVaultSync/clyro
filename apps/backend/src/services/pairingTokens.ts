@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { db } from '../db';
 
+const LAST_USED_INTERVAL_MS = 60 * 60 * 1000;
+
 function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
@@ -17,20 +19,30 @@ export function createPairingToken(): string {
   return rawToken;
 }
 
+/** Hourly is precise enough, and keeps a plain read of the vault from writing to disk every time. */
+function recordTokenUse(id: number, lastUsedAt: string | null): void {
+  const now = new Date();
+  if (lastUsedAt && now.getTime() - Date.parse(lastUsedAt) < LAST_USED_INTERVAL_MS) return;
+
+  try {
+    db.prepare('UPDATE pairing_tokens SET last_used_at = ? WHERE id = ?').run(now.toISOString(), id);
+  } catch (error) {
+    // The token is valid either way, so a full or locked disk mustn't stop the vault from being read.
+    console.warn('Could not record when a pairing token was last used:', error);
+  }
+}
+
 export function verifyPairingToken(rawToken: string): boolean {
   const tokenHash = hashToken(rawToken);
   const row = db
-    .prepare('SELECT id FROM pairing_tokens WHERE token_hash = ?')
-    .get(tokenHash) as { id: number } | undefined;
+    .prepare('SELECT id, last_used_at FROM pairing_tokens WHERE token_hash = ?')
+    .get(tokenHash) as { id: number; last_used_at: string | null } | undefined;
 
   if (!row) {
     return false;
   }
 
-  db.prepare('UPDATE pairing_tokens SET last_used_at = ? WHERE id = ?').run(
-    new Date().toISOString(),
-    row.id
-  );
+  recordTokenUse(row.id, row.last_used_at);
 
   return true;
 }

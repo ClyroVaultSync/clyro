@@ -9,6 +9,7 @@
 #endif
 
 #define AppName "Clyro Local Sync Server"
+#define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 #define RunValueName "Clyro Local Sync Server"
 
 [Setup]
@@ -42,13 +43,29 @@ Source: "{#BuildDir}\clyro-sync-server.exe"; DestDir: "{app}"; Flags: ignorevers
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\ClyroSync.exe"
 
 [Registry]
-; Start at sign-in. The tray menu's "Start with Windows" toggles this same value.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#RunValueName}"; ValueData: """{app}\ClyroSync.exe"""; Flags: uninsdeletevalue
+; Start at sign-in. The tray menu's "Start with Windows" toggles this same value, so an upgrade must
+; not bring it back once the user has turned it off.
+Root: HKCU; Subkey: "{#RunKey}"; ValueType: string; ValueName: "{#RunValueName}"; ValueData: """{app}\ClyroSync.exe"""; Flags: uninsdeletevalue; Check: ShouldStartWithWindows
 
 [Run]
 Filename: "{app}\ClyroSync.exe"; Description: "Start {#AppName} now"; Flags: nowait postinstall
 
 [Code]
+var
+  IsUpgrade: Boolean;
+
+// Setup writes this uninstall key itself later on, so look for an earlier install's before that.
+function InitializeSetup(): Boolean;
+begin
+  IsUpgrade := RegKeyExists(HKCU, ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1'));
+  Result := True;
+end;
+
+function ShouldStartWithWindows: Boolean;
+begin
+  Result := (not IsUpgrade) or RegValueExists(HKCU, '{#RunKey}', '{#RunValueName}');
+end;
+
 procedure StopRunningApp;
 var
   ResultCode: Integer;
@@ -65,15 +82,14 @@ begin
   Result := '';
 end;
 
-function InitializeUninstall(): Boolean;
-begin
-  StopRunningApp;
-  Result := True;
-end;
-
-// The vault is kept unless the user explicitly says otherwise; a silent uninstall always keeps it.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  // usUninstall comes after "Are you sure?" and before any file is deleted, so answering No leaves the
+  // server running.
+  if CurUninstallStep = usUninstall then
+    StopRunningApp;
+
+  // The vault is kept unless the user explicitly says otherwise; a silent uninstall always keeps it.
   if CurUninstallStep = usPostUninstall then
   begin
     if SuppressibleMsgBox('Also delete your Clyro vault data?' + #13#10#13#10 +
