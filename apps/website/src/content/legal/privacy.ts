@@ -12,7 +12,7 @@ export const privacyDocument: LegalDocument = {
   title: 'Privacy Policy',
   subtitle:
     'Clyro has no accounts, no servers and no analytics, so this page is mostly a list of things that do not happen.',
-  lastUpdated: '2026-10-19',
+  lastUpdated: '2026-12-25',
   sections: [
     {
       id: 'summary',
@@ -89,7 +89,7 @@ export const privacyDocument: LegalDocument = {
         {
           kind: 'list',
           items: [
-            'Local Sync Server — software you run on your own machine or your own server. Nothing leaves your control.',
+            'Local Sync Server — software you run on your own machine. Nothing leaves your control.',
             'Google Drive — an encrypted file in your private application folder. Google can see the file exists, its size, and when it changed. It cannot decrypt it.',
             'Dropbox — the same arrangement using Dropbox’s file API. Dropbox can see the file exists, its size, and when it changed. It cannot decrypt it.'
           ]
