@@ -22,9 +22,8 @@ const GITHUB_REPO = process.env.NEXT_PUBLIC_CLYRO_GITHUB_URL || 'https://github.
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://clyrovault.pages.dev';
 
 /** Files attached to the current GitHub Release. The tag fixes their URLs, so the
- * fallbacks below are committed and a deployment needs no env var for them. The
- * installer hasn't changed since 1.0.0, so it keeps that file name. */
-const RELEASE_DOWNLOADS = `${GITHUB_REPO}/releases/download/v1.1.0`;
+ * fallbacks below are committed and a deployment needs no env var for them. */
+const RELEASE_DOWNLOADS = `${GITHUB_REPO}/releases/download/v1.2.0`;
 
 /**
  * Downloads come from the GitHub Release: `localServerDownloadUrl` is the Local
@@ -50,9 +49,9 @@ export const siteConfig = {
     process.env.NEXT_PUBLIC_CHROME_WEBSTORE_URL || 'https://chromewebstore.google.com/',
   localServerDownloadUrl:
     process.env.NEXT_PUBLIC_LOCAL_SERVER_DOWNLOAD_URL ||
-    `${RELEASE_DOWNLOADS}/ClyroLocalSyncServer-Setup-1.0.0.exe`,
+    `${RELEASE_DOWNLOADS}/ClyroLocalSyncServer-Setup-1.2.0.exe`,
   extensionDownloadUrl:
-    process.env.NEXT_PUBLIC_EXTENSION_DOWNLOAD_URL || `${RELEASE_DOWNLOADS}/Clyro-Extension-1.1.0.zip`,
+    process.env.NEXT_PUBLIC_EXTENSION_DOWNLOAD_URL || `${RELEASE_DOWNLOADS}/Clyro-Extension-1.2.0.zip`,
 
   githubUrl: GITHUB_REPO,
   contributingUrl: `${GITHUB_REPO}/blob/main/docs/CONTRIBUTING.md`,
