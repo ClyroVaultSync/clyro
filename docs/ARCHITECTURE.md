@@ -4,7 +4,7 @@
 **Organization:** ClyroVaultSync
 **Document Version:** 2.0.0
 **Status:** Draft (Under Review)
-**Last Updated:** August 2026
+**Last Updated:** December 2026
 
 ---
 
@@ -122,11 +122,9 @@ The browser extension is the product. It is the only component that ever handles
 Responsibilities include:
 
 - Storage provider selection and setup (Local / Google Drive / Dropbox)
-- Vault unlocking
-- Password generation
+- Vault unlocking, and changing the master password
 - Password capture
 - Autofill
-- Auto Login
 - Vault search
 - Encryption and decryption
 - Synchronization with the active storage provider
@@ -175,7 +173,6 @@ The extension performs:
 - Storage provider connection and switching
 - Encryption
 - Decryption
-- Password generation
 - Vault search
 - Autofill
 - Password capture
@@ -218,7 +215,7 @@ The Chromium extension contains the majority of Clyro's business logic and is or
 +--------------------------------------------------+
 |                Browser Extension                 |
 +--------------------------------------------------+
-|  Popup UI (quick access)                         |
+|  Popup UI (menu)                                 |
 |  Full-page Vault Tab (vault.html) — main screen   |
 |        |                                          |
 |        v                                          |
@@ -228,10 +225,8 @@ The Chromium extension contains the majority of Clyro's business logic and is or
 |  Vault Manager                                    |
 |   |-- Crypto Engine                               |
 |   |-- Vault Search                                |
-|   |-- Password Generator                          |
 |   |-- Password Capture                            |
 |   |-- Autofill Engine                             |
-|   |-- Auto Login                                  |
 |   |-- Local Cache (encrypted)                     |
 |   `-- Export / Import                             |
 |        |                                          |
@@ -252,7 +247,7 @@ The Chromium extension contains the majority of Clyro's business logic and is or
 
 ## Vault UI Placement
 
-The vault UI is a **full-page extension tab** (`chrome-extension://<id>/vault.html`), not a page on the website. This is the product's main screen. The popup is a slimmed-down quick-access surface (search, copy, autofill) that links to the full tab.
+The vault UI is a **full-page extension tab** (`chrome-extension://<id>/vault.html`), not a page on the website. This is the product's main screen. The popup covers first-run setup and unlocking, and is otherwise a menu: open or lock the vault, Settings, change storage, manage or remove the extension. It never lists credentials.
 
 This placement is deliberate, not incidental: a website page runs in a context any injected script on that page can read. Keeping the vault UI inside the extension means decrypted vault contents never exist inside an ordinary web page's JS context. See `docs/SECURITY.md` for the trust boundary this establishes.
 
@@ -261,9 +256,8 @@ This placement is deliberate, not incidental: a website page runs in a context a
 - First-run storage picker (Local vs. Cloud)
 - Vault list, search, add/edit/delete credentials
 - Import from other password managers (CSV)
-- Password generator interface
-- Settings — Storage & Sync (connect, reconnect, switch provider)
-- Export / import
+- Settings, on the extension's options page: storage (disconnect, switch provider), encrypted export, and changing the master password
+- Import of a `.clyro` export, during setup
 - User notifications
 
 The UI should remain lightweight and delegate business logic to dedicated modules.
@@ -328,7 +322,7 @@ This works because the vault-sync contract — an `encryptedVault` blob plus `va
 
 ### LocalProvider
 
-Talks to the Local Sync Server over `http://localhost:PORT`, authenticated with the pairing token issued at install time.
+Talks to the Local Sync Server over `http://localhost:PORT`, authenticated with the pairing token issued when the extension connects. `http://localhost` is the only server address the extension's `host_permissions` allow.
 
 ### GoogleDriveProvider
 
@@ -350,6 +344,12 @@ Responsibilities:
 - Prompt users to save credentials
 - Detect duplicate credentials
 
+Submitting a login usually leaves the page before a prompt could appear, so the content script hands the login to the background worker at submit time. The worker keeps it in `chrome.storage.session` (memory only), separately for each tab, for about two minutes. The next page in that tab asks whether there is anything to save and shows the prompt.
+
+- **The password stays in the worker.** The prompt is told the website, the username, and whether saving adds a login or updates one.
+- **An update changes only the password** of the saved login.
+- **An update needs an exact match:** one saved login with that username on the same host and port (`www.` aside). Otherwise a new login is added, and nothing is overwritten.
+
 ## Autofill Engine
 
 Responsibilities:
@@ -358,29 +358,21 @@ Responsibilities:
 - Display credential selection dropdown
 - Fill usernames
 - Fill passwords
-- Coordinate with Auto Login
 
-The Autofill Engine never stores credentials itself.
+The Autofill Engine never stores credentials itself. It has two halves, and `background/messages.ts` defines what may pass between them:
+
+- **The content script**, in a web page's top frame, finds login fields, draws the dropdown and writes the picked login into the fields.
+- **The background worker** decides which logins the page may see. It takes the website from the sender Chrome reports, never from the message, and answers with each login's id, name and username. The password is sent only for the one login the user picks.
+
+The worker answers from the encrypted cache, with any changes waiting to sync applied, and refreshes that cache from the Storage Provider in the background. So the dropdown doesn't wait for the network.
+
+The dropdown scrolls when the list is longer than fits, and works with the arrow keys, Enter and Escape. A sign-in that asks for the username on one page and the password on the next is filled one page at a time. Fields meant for a new password are left alone. Fields inside iframes and web components are not supported.
 
 Credentials are matched to a page by **website**: the registrable domain of the page's hostname and of each item's URL, from the Public Suffix List. This is the `tldts` library, with private suffixes such as `github.io` treated as boundaries, wrapped in `apps/extension/src/services/domains.ts`. The same function decides duplicates for the save prompt and for imports.
 
 When the vault is locked, `FIND_MATCHING_CREDENTIALS` answers `VAULT_LOCKED` without reading the vault, and the dropdown shows "Clyro is locked" instead of logins. Before a storage provider is chosen there is nothing to unlock, so it stays silent.
 
-## Auto Login
-
-Responsibilities:
-
-- Submit login forms after autofill
-- Respect user preferences
-- Remain disabled unless explicitly enabled
-
-## Password Generator
-
-Responsibilities:
-
-- Generate secure passwords
-- Respect user-selected options
-- Provide passwords to the vault UI and the standalone website password generator
+What may be filled, and when, is a security decision: see `docs/SECURITY.md` "Autofill Security".
 
 ## Vault Search
 
@@ -413,6 +405,8 @@ Responsibilities:
 - Serve as the mechanism for moving a vault between storage providers
 
 Both operations work on the already-encrypted vault blob; the file itself is never plaintext.
+
+Importing replaces the vault the Storage Provider holds: the old one is deleted and the imported one created. If the new vault can't be created, the old one is put back.
 
 ### Importing from other password managers
 
@@ -462,7 +456,7 @@ The Local Sync Server is a trimmed, single-purpose repackaging of what was previ
 
 - Accept and return an opaque encrypted vault blob plus its version number
 - Enforce optimistic concurrency (reject stale-version writes)
-- Authenticate callers via a pairing token issued at install time
+- Authenticate callers via a pairing token issued when the extension connects
 - Restrict accepted request Origins to an allowlist
 
 ## What it does not do
@@ -478,22 +472,24 @@ There is no Clyro account, so the server does not perform:
 ## Storage
 
 - **Bundled SQLite only.** The app creates and initializes `clyro.db` on first launch. No configuration wizard, no user-visible SQL, no choice of database engine.
+- **One file.** The database uses a rollback journal rather than WAL, so `clyro.db` is complete by itself and can be copied as a backup.
 - **No ORM.** Prisma is dropped in favor of talking to SQLite directly — one table and one engine make an ORM pure overhead, and its removal is what makes single-binary packaging realistic.
 - **Schema is essentially one table**: the encrypted vault blob, its version number, and the immutable `vaultSalt`. See `docs/DATABASE.md`.
 
 ## Authentication and network exposure
 
-`localhost` is not a trust boundary against other software on the same machine, and is no boundary at all if the binary is later deployed somewhere reachable from more than one machine (a home server or VPS, for DIY multi-device sync). Because of this, authentication is required, not optional:
+The server listens on `localhost` only, so nothing outside the computer can reach it. But `localhost` is not a trust boundary against other software on the same machine, so authentication is required, not optional:
 
-- The server issues a pairing token at install time.
+- The server issues a pairing token when the extension connects.
 - The extension stores the token and sends it with every request.
-- The server rejects any request without a valid token, and enforces an Origin allowlist on top of that.
+- The server rejects any request without a valid token, and enforces an Origin allowlist on top of that. By default the list holds only the Clyro extension; `ALLOWED_ORIGINS` replaces it for development.
+- Both checks run before the request body is read. A vault write may be up to 16 MiB; anything larger gets `413 PAYLOAD_TOO_LARGE`.
 
 ## Packaging and deployment
 
 - Packaged as a small installer, Windows-first, matching the product's PC-focused audience.
 - Runs as an auto-starting background process (system tray style) — the user never manually starts or restarts it after install.
-- Running the same binary on a home server or VPS instead of pure `localhost` is a supported, documented deployment of the identical server, not a second code path. The pairing token is what makes that safe.
+- One computer only. Running the server on a home server or VPS, to share a vault between computers, is not supported: the server listens on `localhost`, and the extension can reach only `http://localhost`. Google Drive and Dropbox are the way to use one vault on several computers.
 
 ### Windows build
 
@@ -501,9 +497,9 @@ There is no Clyro account, so the server does not perform:
 
 | Piece | What it is |
 |-------|------------|
-| `clyro-sync-server.exe` | The server itself. `src/server.ts` is bundled with esbuild and packed into a copy of `node.exe` using Node's single-executable-application support (`sea-config.json`, postject). It works as one file because SQLite is Node's built-in `node:sqlite`, not a native add-on. The build strips `node.exe`'s original signature first, because injecting the app would otherwise leave a broken one. The exe is configured only through `PORT`, `DB_PATH` and `ALLOWED_ORIGINS`, so it is the same binary a home server or VPS would run. |
+| `clyro-sync-server.exe` | The server itself. `src/server.ts` is bundled with esbuild and packed into a copy of `node.exe` using Node's single-executable-application support (`sea-config.json`, postject). It works as one file because SQLite is Node's built-in `node:sqlite`, not a native add-on. The build strips `node.exe`'s original signature first, because injecting the app would otherwise leave a broken one. The exe is configured only through `PORT`, `DB_PATH` and `ALLOWED_ORIGINS`. |
 | `ClyroSync.exe` | The tray app (`ClyroSync.cs`), compiled with the C# 5 compiler that ships with Windows' .NET Framework 4, so the build needs no extra toolchain. Its job is described in the next list. |
-| Setup wizard | Inno Setup 6 (`installer.iss`). It installs per user with no admin prompt, adds a Start menu entry and a `HKCU\…\CurrentVersion\Run` value for sign-in start, and stops any running copy before an upgrade or uninstall. Uninstalling asks whether to also delete the vault, and defaults to **No**. |
+| Setup wizard | Inno Setup 6 (`installer.iss`). It installs per user with no admin prompt and adds a Start menu entry. A fresh install turns on "Start with Windows", a `HKCU\…\CurrentVersion\Run` value; an upgrade keeps the user's choice. An upgrade stops the running copy before replacing its files. An uninstall stops it only after the user confirms, so cancelling leaves the server running. Uninstalling also asks whether to delete the vault, and defaults to **No**. |
 
 The tray app:
 
@@ -549,6 +545,21 @@ The master password is used only for:
 
 The master password itself is never used directly as an encryption key.
 
+## Changing the master password
+
+The user changes it in Settings, with the current password and a live connection to the Storage Provider. The extension:
+
+1. fetches the vault as the provider holds it, and checks the current password against it;
+2. applies any changes still waiting to sync;
+3. derives a new key from the new password and the **same** `vaultSalt`, which stays immutable;
+4. re-encrypts the whole vault and writes it as one new version, with the same version check as any other write.
+
+If the write is refused, the vault keeps the old password.
+
+Another device finds out when it reaches the provider and its key no longer opens the vault. It then asks for the new password. Changes waiting on that device are re-encrypted with the new key and carried over (see [Offline Synchronization](#offline-synchronization)).
+
+A copy made before the change still opens with the **old** password: a `.clyro` export, or an older version of the file kept by Google Drive or Dropbox. After a leaked master password, the passwords in the vault should be changed as well. See `docs/SECURITY.md`.
+
 # Key Derivation
 
 Clyro uses **Argon2id** to derive a cryptographic key from the user's master password.
@@ -593,7 +604,7 @@ Requirements, unchanged regardless of which Storage Provider is active:
 
 # Secure Communication
 
-- Local Sync Server traffic runs over `http://localhost` (or a user-operated remote deployment secured by the pairing token and Origin allowlist).
+- Local Sync Server traffic runs over `http://localhost` and never leaves the computer.
 - Google Drive and Dropbox traffic runs over HTTPS via their respective SDKs.
 - Sensitive information is never transmitted through insecure channels.
 
@@ -628,7 +639,6 @@ Responsible for:
 - Key derivation
 - Encryption
 - Decryption
-- Password generation
 - Vault unlock
 - Vault lock
 - Export / import
@@ -677,7 +687,7 @@ Once the vault has been unlocked:
 - Encryption keys remain only in protected memory.
 - The user may access vault features without repeatedly entering the master password.
 
-Examples include autofill, password generation, vault search, and password capture.
+Examples include autofill, vault search, and password capture.
 
 # Browser Shutdown
 
@@ -691,7 +701,7 @@ The next browser launch requires the user to unlock the vault again.
 
 # Offline Operation
 
-The extension continues functioning while offline, using its local encrypted cache. Users may unlock the vault, search credentials, view credentials, autofill credentials, and generate passwords. Changes made while offline remain encrypted locally and sync to the active storage provider automatically once connectivity returns.
+The extension continues functioning while offline, using its local encrypted cache. Users may unlock the vault, search credentials, view credentials, and autofill credentials. Changes made while offline remain encrypted locally and sync to the active storage provider automatically once connectivity returns.
 
 # Session Timeout
 
@@ -713,8 +723,8 @@ Clyro uses a **local-first synchronization model**: the extension owns the autho
 
 1. The vault is modified inside the extension.
 2. The updated vault is encrypted locally.
-3. The encrypted vault is sent to the active Storage Provider (`updateVault`), including the current `vaultVersion`.
-4. The Storage Provider stores the encrypted vault and increments its version, or rejects the write as a conflict — in which case the extension re-applies the change to the newer vault and writes again (see [Conflict Resolution](#conflict-resolution)).
+3. The encrypted vault is sent to the active Storage Provider (`updateVault`) with the next `vaultVersion`.
+4. The Storage Provider stores the encrypted vault and that version, or rejects the write as a conflict — in which case the extension re-applies the change to the newer vault and writes again (see [Conflict Resolution](#conflict-resolution)).
 5. Other devices connected to the same Storage Provider detect a newer vault version on their next `getVault()` call.
 6. The encrypted vault is fetched and decrypted locally on that device.
 
@@ -734,31 +744,31 @@ Manual synchronization may also be available through the extension interface.
 
 Version 1.0 uses **optimistic concurrency via `vaultVersion`**:
 
-- A write includes the version it was based on.
+- A write carries the version it was based on, plus one.
 - If the stored version has since moved (another device wrote first), the write is rejected.
-- **Local Sync Server and Dropbox**: the provider enforces this atomically (SQLite transaction / Dropbox `rev`).
+- **Local Sync Server and Dropbox**: the provider enforces this atomically (a single SQL statement / Dropbox `rev`).
 - **Google Drive**: no atomic precondition exists, so `GoogleDriveProvider` re-reads the stored version immediately before writing and reports the conflict itself. A small race remains that Drive cannot close.
 
 A rejected write is retried automatically rather than shown to the user. `background/vaultManager.ts` re-fetches the current vault, re-applies the change, and writes again, up to three attempts — for a save and for a sync of changes queued offline alike.
 
 What makes that safe is that a save carries **the change** (an upsert of specific items, or a delete of specific ids) rather than a replacement item list. The extension therefore never writes back a list assembled from a stale read, so a concurrent write from another device survives untouched — it is present in the vault each attempt re-fetches. Conflicting edits to the *same* item still resolve last-write-wins.
 
-Every write also decrypts the stored vault before replacing it, so a vault encrypted under a different master password is refused rather than overwritten.
+Every write also decrypts the stored vault before replacing it, so a vault encrypted under a different master password is refused rather than overwritten. That is also how a device learns that the master password was changed elsewhere.
 
 This approach prioritizes not losing data over merging conflicting edits to a single item. Future versions may introduce field-level merge or conflict history.
 
 # Offline Synchronization
 
-The extension remains fully functional while offline, via its local encrypted cache. Users can view, add, edit, and delete credentials, and generate and autofill passwords. All changes remain encrypted locally until synchronization to the active Storage Provider becomes possible.
+The extension remains fully functional while offline, via its local encrypted cache. Users can view, add, edit, and delete credentials, and autofill passwords. All changes remain encrypted locally until synchronization to the active Storage Provider becomes possible.
 
 This works through an **offline write queue** (`background/syncQueue.ts`):
 
 - **Every save is queued first**, then sent. The queue holds the changes themselves (the same upsert/delete intents described under [Conflict Resolution](#conflict-resolution)), in the order they were made, encrypted with the vault key in `chrome.storage.local`. Only a count and the last sync error are stored unencrypted, so the extension can say changes are waiting while the vault is locked.
-- **"Unreachable" is not a failure.** A provider that can't be reached (no connection, a timeout after 15 seconds, or an HTTP 5xx/429 from the service) leaves the change queued and the save succeeds. Any other failure — a refused login, a vault encrypted under a different master password, a conflict that won't settle — takes that change back out and is reported as before.
+- **"Unreachable" is not a failure.** A provider that can't be reached (no connection, a timeout after 15 seconds, or an HTTP 5xx/429 from the service) leaves the change queued and the save succeeds. So does a master password changed on another device: the change waits for the next unlock. Any other failure — a refused login, a vault replaced from a backup on another device, a conflict that won't settle — takes that change back out and is reported.
 - **Queued changes are visible immediately.** Reads apply them on top of the provider's copy or the cache, so they can be viewed, copied, and autofilled before they sync.
 - **A sync applies every queued change, in order, to the vault as the provider currently holds it, and writes the result as one new version**, with the same conflict retry as a save. Re-sending changes that already landed (for example, if the service worker stopped between the write and clearing the queue) is harmless, because they are intents rather than a replacement item list.
-- **Triggers:** the next save; unlocking the vault; the provider answering any read; a retry every minute (`chrome.alarms`) while changes are waiting and the vault is unlocked; and **Sync now** on the vault page. Nothing is sent while the vault is locked, since both the queue and the vault need the key.
-- **Limits:** until they sync, queued changes exist only in this browser profile. Disconnecting the provider discards them (the confirm dialog says how many), as does importing a vault, since they belong to the vault being replaced. Export includes them, and needs the vault unlocked while any are waiting. Conflicting edits to the same item are last-write-wins by *sync* time, not edit time.
+- **Triggers:** the next save; unlocking the vault; the provider answering any read; a retry (`chrome.alarms`) while changes are waiting and the vault is unlocked, after 1 minute, then 2, 4, 8, 16, and every 30 from there, starting over with a new save, an unlock or **Sync now**; and **Sync now** itself, on the vault page. Nothing is sent while the vault is locked, since both the queue and the vault need the key.
+- **Limits:** until they sync, queued changes exist only in this browser profile. Disconnecting the provider discards them (the confirm dialog says how many), as does importing a vault, since they belong to the vault being replaced. Export includes them, and needs the vault unlocked while any are waiting. Conflicting edits to the same item are last-write-wins by *sync* time, not edit time. If the master password was changed on another device, waiting changes are encrypted with a key the vault no longer uses: they are carried over when the new password is entered, provided the vault was open when this device found out. If it was locked, the new password is refused until the previous one has been entered once, so the changes can't be lost without the user knowing. Changing the master password itself needs a connection, and can't be queued.
 
 # Synchronization Security
 
@@ -818,13 +828,14 @@ Clyro/
 |-- apps/
 |   |-- extension/            # Chromium extension (Vite + CRXJS)
 |   |   `-- src/
-|   |       |-- background/   # vaultManager, sync providers, bridge handler
-|   |       |-- crypto/       # (re-exports packages/crypto)
-|   |       |-- popup/        # slim quick-access UI
-|   |       |-- vault/        # full-page vault tab
-|   |       |-- options/      # Storage & Sync settings
-|   |       |-- content/      # autofill content scripts
-|   |       `-- storage/      # local encrypted cache
+|   |       |-- background/       # vaultManager, offline queue, bridge handler
+|   |       |-- content-scripts/  # autofill and the save prompt
+|   |       |-- options/          # Settings
+|   |       |-- popup/            # setup, unlock and the menu
+|   |       |-- providers/        # Local, Google Drive and Dropbox sync providers
+|   |       |-- services/         # site matching, export / import
+|   |       |-- storage/          # local encrypted cache, in-memory session data
+|   |       `-- vault/            # full-page vault tab
 |   |
 |   |-- backend/              # Local Sync Server (Fastify + SQLite, no Prisma)
 |   |   |-- src/
@@ -922,8 +933,9 @@ Technology decisions should remain consistent across the project unless a docume
 | Synchronization | Automatic, against the single active provider |
 | Conflict Resolution | Optimistic concurrency (`vaultVersion`); rejected writes re-applied to the newer vault and retried automatically |
 | Recovery | Encrypted export/import (`.clyro` file) — no account, no password reset |
-| Password Generator | User-configurable, also available standalone on the website |
-| Auto Login | Optional (disabled by default) |
+| Password Generator | User-configurable, standalone on the website. Planned inside the vault |
+| Auto Login | Not in Version 1.0. Planned as optional, disabled by default |
+| Changing the Master Password | In Settings: whole vault re-encrypted as one new version, same `vaultSalt` |
 | Local Sync Server Storage | SQLite, no ORM |
 | Local Sync Server Auth | Pairing token + Origin allowlist |
 | Backend Framework | Fastify |

@@ -125,7 +125,6 @@ This includes:
 
 - Vault encryption
 - Vault decryption
-- Password generation
 - Encryption key derivation
 
 Only encrypted vault data is transmitted to a Storage Provider.
@@ -134,7 +133,7 @@ Only encrypted vault data is transmitted to a Storage Provider.
 
 Clyro does not operate a shared backend or hold user accounts. The user chooses where their encrypted vault lives, and that choice determines the storage-side threat model:
 
-- **Local** — the user's own machine (or a machine/VPS they operate).
+- **Local** — the user's own machine.
 - **Google Drive / Dropbox** — the user's own cloud account, secured by that provider's own authentication.
 
 Clyro's security guarantees are about what leaves the extension, not about the storage provider's own infrastructure security — that responsibility belongs to the user and the provider they picked.
@@ -172,10 +171,8 @@ Responsible for:
 
 - Vault encryption
 - Vault decryption
-- Password generation
 - Autofill
 - Auto-save
-- Auto-login
 - Local vault management
 - Encrypted export / import
 
@@ -238,7 +235,7 @@ Version 1.0 is designed to mitigate:
 - Unauthenticated or unauthorized callers reaching the Local Sync Server (mitigated by the pairing token + Origin allowlist)
 - Replay or tampering of encrypted vault data (mitigated by authenticated encryption)
 - Lost writes from concurrent updates (mitigated by `vaultVersion` optimistic concurrency, plus automatic re-apply-and-retry on a rejected write — saves carry the change made, never a replacement item list)
-- Credential exposure via a compromised or malicious web page — mitigated structurally by never putting plaintext vault data in a web page's JS context
+- Credential exposure via a compromised or malicious web page — mitigated structurally: a page receives a password only when the user picks that login on the website it belongs to (see [Autofill Security](#autofill-security))
 
 ## Threats Outside the Scope of Version 1.0
 
@@ -362,9 +359,25 @@ The master password:
 - Is never transmitted to any Storage Provider
 - Is never stored, anywhere, by anything
 - Is never logged
-- Exists only during vault unlock, in memory
+- Exists in memory only while it is being used: to create, unlock or import a vault, or to change the password
 
 No Storage Provider has any knowledge of the master password.
+
+## Changing the Master Password
+
+The master password can be changed in the extension's Settings. It takes the current password, checked against the vault the Storage Provider holds, and a live connection to that provider.
+
+- The whole vault, including changes still waiting to sync, is re-encrypted with a key derived from the new password, and written as one new version.
+- The `vaultSalt` stays the same. It is not a secret, and reusing it gives an attacker nothing: a different password still gives an unrelated key.
+- A device still holding the old key can't read or overwrite the re-encrypted vault. It asks for the new password.
+
+**Changing the password does not reach back into old copies.** These still open with the **old** password:
+
+- `.clyro` files exported before the change;
+- older versions of the vault file that Google Drive or Dropbox keeps in its history;
+- any copy of `clyro.db` made before the change.
+
+So if someone may have learned the old master password, changing it is not enough. The passwords saved in the vault should be changed too, and old exports deleted.
 
 ## Master Password Recovery
 
@@ -397,16 +410,17 @@ Weak master passwords significantly reduce the security of encrypted vaults rega
 
 # Local Sync Server Security
 
-The Local Sync Server is not a Clyro-run service — each user runs their own instance, either on `localhost` or, for technically-inclined users, on a home server or VPS they control.
+The Local Sync Server is not a Clyro-run service — each user runs their own instance, on their own computer. It listens on `localhost` only, so nothing outside that computer can reach it.
 
 ## Why Authentication Is Mandatory
 
-`localhost` is not a trust boundary against other software running on the same machine, and provides no boundary at all once the server is reachable from more than one machine. Because of this, authentication is required, not optional, for every deployment shape:
+`localhost` is not a trust boundary against other software running on the same machine. Because of this, authentication is required, not optional:
 
-- A pairing token is issued by the server at install time.
+- A pairing token is issued by the server when the extension connects.
 - The extension stores the token and sends it with every request.
 - The server rejects any request without a valid token.
-- The server additionally enforces an Origin allowlist, so only the Clyro extension (and, in development, `localhost:3000`) may call it.
+- The server additionally enforces an Origin allowlist, which holds only the Clyro extension unless `ALLOWED_ORIGINS` replaces it for development.
+- Both checks run before the request body is read, so an unpaired caller can't make the server hold a large one.
 - Pairing itself (`POST /api/v1/pairing/initiate`, the one endpoint that needs no token) requires an allowlisted `Origin` to be *present*. Web pages and other browser extensions always send their own origin, so they cannot obtain a token. The server is always running once installed, which is why this is stricter than the vault routes, where a missing `Origin` on a GET is tolerated.
 
 ## What the Local Sync Server Never Does
@@ -419,7 +433,7 @@ Because there is no Clyro account:
 - No session management
 - No knowledge of user identity of any kind
 
-It stores and returns exactly one thing: an opaque encrypted vault blob, its version, and its salt.
+It stores and returns one vault: an opaque encrypted blob, with its version, salt and dates.
 
 ## Database Security
 
@@ -428,6 +442,8 @@ The Local Sync Server's SQLite database (`clyro.db`, at `%LOCALAPPDATA%\Clyro\cl
 - The encrypted vault blob
 - Its `vaultVersion`
 - Its `vaultSalt`
+- When the vault was created and last changed
+- SHA-256 hashes of the pairing tokens, and when each was issued and last used
 
 It never stores:
 
@@ -441,9 +457,10 @@ A stolen `clyro.db` file exposes nothing without the master password — but see
 
 ## API Security
 
-- Every request to the Local Sync Server must include a valid pairing token.
-- The Origin allowlist rejects requests from any origin other than the Clyro extension and its declared development origin.
-- Cloud Storage Providers (Google Drive, Dropbox) are reached over HTTPS via their own OAuth-authenticated SDKs; Clyro never handles or stores those providers' credentials beyond the OAuth token `chrome.identity` manages.
+- Every vault request to the Local Sync Server must include a valid pairing token.
+- The Origin allowlist rejects requests from any origin other than the Clyro extension.
+- A vault write may be up to 16 MiB; anything larger is refused.
+- Cloud Storage Providers (Google Drive, Dropbox) are reached over HTTPS via their own OAuth-authenticated SDKs; Clyro never handles those providers' passwords. Chrome manages the Google token; the Dropbox tokens are kept in the extension's own storage.
 - Sensitive information must never appear in any response from any Storage Provider.
 
 ---
@@ -490,7 +507,7 @@ The encrypted `.clyro` export file:
 - Is the only backup mechanism, given the absence of an account-based recovery path.
 - Is the only way to move a vault from one Storage Provider to another.
 
-Import restores a vault from a `.clyro` file by decrypting it locally (requiring the correct master password) exactly as if it had been fetched from a Storage Provider.
+Import restores a vault from a `.clyro` file by decrypting it locally, exactly as if it had been fetched from a Storage Provider. It needs the master password the file was exported with, which may be older than the current one. Nothing is replaced until that password has opened the file, and if the new vault can't be created, the old one is put back.
 
 **Importing from another password manager is different: its CSV export is the user's whole vault in plain text.**
 - Clyro reads it only inside the vault tab, an extension page and never a web page.
@@ -531,6 +548,7 @@ Local storage provides the following guarantees:
 - No stored encryption keys.
 - No stored master password.
 - Offline vault availability using encrypted storage only.
+- No access from web pages. `chrome.storage.local` and `chrome.storage.session` are limited to the extension's own trusted contexts, so not even Clyro's content script can read them.
 
 These guarantees remain fundamental to the security model of Version 1.0.
 
@@ -545,10 +563,8 @@ It performs:
 - Vault encryption
 - Vault decryption
 - Credential storage
-- Password generation
 - Autofill
 - Auto-save
-- Auto-login
 - Export / import
 
 Because sensitive operations occur exclusively within the extension, minimizing its attack surface — including the surface exposed to the website via the bridge — is a primary design objective.
@@ -569,7 +585,7 @@ Autofill should occur only when:
 
 - The current website matches stored credentials.
 - The vault is unlocked.
-- The user has enabled autofill.
+- The user picks a login. Nothing is filled on page load, and Clyro never submits the form.
 
 Autofill should never expose credentials to unrelated domains.
 
@@ -579,7 +595,20 @@ A **website** is a registrable domain from the Public Suffix List, private suffi
 - An item with no website address is offered nowhere.
 - While the vault is locked, the dropdown shows only that Clyro is locked. Nothing is decrypted, so there is nothing it could list.
 
-The dropdown renders in an open shadow root on the page, so the page can read what it shows: the login names and usernames for that website, or that Clyro is locked. Passwords are never rendered in it. A password is written into the page's fields only when the user picks a login.
+**What reaches the page's process.** The content script runs inside the web page's renderer, so it is trusted with as little as possible:
+- It is sent only the id, name and username of the logins saved for the page's own website. The password is sent only for the one login the user picks.
+- The background worker takes the website from the origin Chrome reports for the sender (`sender.origin`), never from the message, so a compromised page can't ask for another site's logins.
+- Messages that read, change, unlock or export the vault are accepted only from Clyro's own pages.
+
+**The dropdown** renders in a closed shadow root, so the page can tell that Clyro added something but can't read the names and usernames in it. Passwords are never rendered in it.
+- Only real user input picks a login. Clicks and key presses made by a script are ignored.
+- A click counts only once the dropdown has been in plain sight and still for a moment: not covered, faded or shrunk. This guards against clickjacking, where a page hides it to trick the user into picking a login.
+- Once filled, a login is in the page's own fields, and the page can read it like anything typed there.
+
+**Where Clyro doesn't fill:**
+- **A public website served over plain `http://`.** Anyone on the network could read the password, or change the page to steal it. Exempt are `localhost`, IP addresses, hosts without a public domain (such as a home router's name), and logins with an explicit `http://` address, which the user typed or got by pressing Save on such a page.
+- **Fields for a new password,** on sign-up and change-password forms.
+- **Fields inside iframes and web components.** They are not supported in Version 1.0.
 
 ## Auto-Save Security
 
@@ -588,6 +617,8 @@ Credential detection should occur only after successful user interaction. Detect
 1. Reviewed by the user.
 2. Encrypted locally.
 3. Stored inside the encrypted vault.
+
+Between the submit and the user's answer, the login waits in `chrome.storage.session`: in memory only, separately for each tab, and for about two minutes. The page showing the prompt is told the website, the username, and whether saving adds or updates a login, but not the password. An update replaces only the saved password, and only when exactly one saved login has that username on that same host and port. Anything else adds a new login, so a sign-in on one subdomain can't overwrite the login saved for another.
 
 No Storage Provider ever receives plaintext credentials.
 
@@ -670,6 +701,7 @@ Recommended testing includes:
 - Encryption / decryption validation
 - Local Sync Server pairing-token and Origin-allowlist enforcement
 - Bridge message-boundary testing (confirming no message type can carry secrets)
+- Autofill message-boundary testing (confirming a content script can reach only its own site's logins, and no vault message)
 - Storage Provider conflict-handling behavior, including that a retried write preserves a concurrent write from another device
 - Export / import round-trip testing, including across Storage Providers
 - Input validation
@@ -746,6 +778,7 @@ Before any production release, verify that:
 - Vault contents remain encrypted in transit to every Storage Provider.
 - Vault contents remain encrypted at rest, everywhere.
 - The bridge cannot carry credentials, master passwords, vault keys, or decrypted blobs, under any message type.
+- A content script receives a password only for the login the user picked, on the website it belongs to.
 - The Local Sync Server rejects unpaired or disallowed-Origin callers.
 - A version conflict is re-applied to the newer vault and retried, never a silent overwrite and never a lost write.
 - Export / import round-trips a vault correctly, including across Storage Providers.

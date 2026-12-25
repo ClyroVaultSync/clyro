@@ -59,7 +59,7 @@ Three things. Everything in this repo serves one of them.
 
 ### 1. Encrypt on your device
 
-Your master password never leaves the extension. Argon2id stretches it into a key that lives only in memory, and XChaCha20-Poly1305 seals the vault before anything is stored or sent.
+Your master password never leaves the extension. Argon2id stretches it into a key that lives only in memory, and XChaCha20-Poly1305 seals the vault before anything is stored or sent. You can change your master password any time in Settings.
 
 ### 2. Store it where you choose
 
@@ -67,7 +67,7 @@ Pick one storage provider at setup: a small server on your own PC, your Google D
 
 ### 3. Fill and save as you browse
 
-The extension fills logins, offers to save new or changed passwords, and keeps your whole vault one click away in a full-page view. The website is only a launcher: it never sees what's inside.
+Click a login field and pick from a scrollable list of the logins you saved for that site. A site gets a password only when you pick it. The extension also offers to save new or changed passwords, and keeps your whole vault one click away in a full-page view. The website is only a launcher: it never sees what's inside.
 
 Coming from another password manager? Import its CSV export from the vault page. The file is read on your device and never uploaded.
 
@@ -81,7 +81,7 @@ Coming from another password manager? Import its CSV export from the vault page.
 > The installer isn't code-signed yet. If Chrome says the file "isn't commonly downloaded", choose **Keep**. If Windows says "Windows protected your PC", choose **More info → Run anyway**.
 
 > [!NOTE]
-> **Local storage and Google Drive work for everyone.** Dropbox is limited to invited testers for now, because the Dropbox app is still in development.
+> **All three storage options are open to everyone.** For Dropbox that means at most 500 people until Dropbox approves the app.
 
 ## 🖼 Screenshots
 
@@ -166,7 +166,7 @@ flowchart LR
 | **Clyro (us)** | Nothing. There's no Clyro server to send anything to | Everything |
 
 > [!IMPORTANT]
-> **There is no recovery.** Zero knowledge means nobody can reset your master password. Keep an encrypted export (extension → Settings → Export) somewhere safe; it's also how you move between storage providers.
+> **There is no recovery.** Zero knowledge means nobody can reset a forgotten master password. Keep an encrypted export (extension → Settings → Export) somewhere safe; it's also how you move between storage providers.
 
 ## 🗄 Storage providers
 
@@ -176,11 +176,11 @@ flowchart LR
 | **How it signs in** | A pairing token from your own server | Google sign-in, `drive.appdata` scope only | Dropbox sign-in (OAuth with PKCE) |
 | **Two devices saving at once** | Atomic version check: a stale write is refused | Version re-read right before each write | Atomic `rev` compare-and-swap, plus the version check |
 | **You need** | A Windows PC | A Google account | A Dropbox account |
-| **Available to** | Everyone | Everyone | Invited testers, for now |
+| **Available to** | Everyone | Everyone | Everyone (at most 500 people until Dropbox approves the app) |
 
 ## 🛠 Engineering
 
-- **202 tests** on `pnpm -r test`: 173 for the extension, 22 for the Local Sync Server, 7 for the crypto package.
+- **473 tests** on `pnpm -r test`: 426 for the extension, 40 for the Local Sync Server, 7 for the crypto package.
 - **A bridge that can't leak.** The website talks to the extension through `chrome.runtime` messages whose types (`packages/shared-types`) have no field that could carry a password, key or vault. Status only, enforced by the compiler.
 - **Saves carry the change, not the list**, so a save can be safely re-applied on top of whatever another device just wrote.
 - **A pnpm monorepo** of three apps and two shared packages, all TypeScript.
@@ -232,7 +232,7 @@ The specs start at [docs/README.md](docs/README.md).
 
 - **Chrome Web Store listing**: one-click install instead of Load unpacked.
 - **Code signing**: no more SmartScreen or download warnings.
-- **Dropbox for everyone**: out of development, open to all.
+- **Dropbox's approval of the app**: no more limit on how many people can connect.
 - **macOS and Linux**: the Local Sync Server beyond Windows.
 
 ## 🤝 Contributing

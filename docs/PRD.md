@@ -10,7 +10,7 @@
 | Primary Platform | Chromium Browser Extension |
 | Secondary Platform | Companion Website (marketing + launcher) |
 | Future Platforms | Firefox, Safari, Edge, Mobile Applications |
-| Last Updated | August 2026 |
+| Last Updated | December 2026 |
 
 ---
 
@@ -127,8 +127,7 @@ Users remain in control of:
 
 - Their vault
 - Which storage provider is active, and when to switch
-- Password generation preferences
-- Auto-login preferences
+- Their master password, which they can change at any time
 - Backup and recovery, via encrypted export
 
 The product should never remove meaningful user control for the sake of automation.
@@ -227,7 +226,7 @@ Students often maintain dozens of online accounts across universities, learning 
 
 ## 3. Developers & Technical Users
 
-Developers typically manage GitHub accounts, cloud platforms, package registries, development environments, and multiple identities for testing. These users often appreciate stronger security and customization options — and are the most likely to run the Local Sync Server on a home server or VPS for DIY multi-device sync — while still expecting a fast workflow.
+Developers typically manage GitHub accounts, cloud platforms, package registries, development environments, and multiple identities for testing. These users often appreciate stronger security and customization options while still expecting a fast workflow.
 
 ## 4. Privacy-Conscious Users
 
@@ -314,6 +313,19 @@ Requirements:
 - Used only to derive the encryption key.
 - Required whenever the vault is unlocked.
 
+## Changing the Master Password
+
+Users shall be able to change their master password from the extension's Settings.
+
+Requirements:
+
+- It needs the current master password, and a live connection to the active Storage Provider.
+- The whole vault, including changes still waiting to sync, is re-encrypted with the new password and stored as one new version. Nothing is lost if the change fails partway.
+- Other devices ask for the new password the next time they reach the Storage Provider. Changes still waiting on a device are carried over, and never dropped without the user being told.
+- The user is told that copies made earlier still open with the **old** password: `.clyro` exports, and any older version of the file that Google Drive or Dropbox keeps. After a leak, the passwords saved in the vault should be changed too.
+
+Changing the password is not a recovery path: it cannot be done without the current one.
+
 ## Forgotten Master Password
 
 Clyro follows a strict zero-knowledge architecture, made stricter by the absence of an account.
@@ -322,7 +334,7 @@ If the master password is forgotten:
 
 - The encrypted vault cannot be recovered.
 - Existing stored credentials become permanently inaccessible.
-- There is no account to reset — recovery is only possible from a previously taken encrypted export (`.clyro` file), if one exists.
+- There is no account to reset. An encrypted export (`.clyro` file) helps only if it was made with a master password the user still remembers.
 
 This behavior is intentional and fundamental to Clyro's security model.
 
@@ -373,33 +385,37 @@ Users should be able to distinguish between multiple accounts for the same websi
 
 Clyro shall automatically detect supported authentication forms: login forms, registration forms, and password update forms.
 
-When a new credential is detected, the user should be prompted to save or ignore it.
+When a new credential is detected, the user should be prompted to save or ignore it. The prompt appears on the page the login leads to, and names the website and the username.
 
-Duplicate credentials should be intelligently detected to reduce unnecessary prompts.
+A login that is already saved with the same password raises no prompt. If the password differs, the prompt offers an update, which replaces only the password. An update needs exactly one saved login with that username on the same host and port. Otherwise, saving adds a new login rather than overwriting an existing one.
 
 ---
 
 # 5. Autofill
 
-When the user focuses on either the username/email field or the password field on a supported login page, Clyro shall display a credential selection dropdown containing all credentials stored for the current website.
+When the user focuses on either the username/email field or the password field on a supported login page, Clyro shall display a credential selection dropdown containing all credentials stored for the current website. A list too long to show at once scrolls, and can be used with the keyboard alone.
 
 Example: on `discord.com`, with stored accounts `personal@example.com`, `work@example.com`, and `testing@example.com`, the user selects one and Clyro automatically fills the username/email and password. No additional interaction should be required.
 
-Credentials belong to a **website**, not to a single hostname: its registrable domain, as defined by the Public Suffix List. A login saved for `steelseries.com` is offered on `accounts.steelseries.com`, and the reverse. Private suffixes count, so `alice.github.io` and `bob.github.io` are different websites, as are `amazon.co.uk` and any other `.co.uk` site. The same rule decides when a detected credential duplicates a saved one (§4).
+Credentials belong to a **website**, not to a single hostname: its registrable domain, as defined by the Public Suffix List. A login saved for `steelseries.com` is offered on `accounts.steelseries.com`, and the reverse. Private suffixes count, so `alice.github.io` and `bob.github.io` are different websites, as are `amazon.co.uk` and any other `.co.uk` site. The same rule decides whether a detected credential is already saved (§4). Replacing a saved password is stricter: it needs the same host and port.
 
 While the vault is locked, the dropdown says so and points the user to the Clyro toolbar icon, rather than showing nothing.
 
-## Auto Login
+Sign-ins that ask for the username on one page and the password on the next are supported. Fields for choosing a new password are never filled.
 
-Users may optionally enable Auto Login. When enabled, credentials are automatically filled and the login form is automatically submitted. When disabled, credentials are filled and the user manually submits the form. Auto Login remains optional and disabled by default.
+Clyro does not fill on a public website served over plain `http://`, where anyone on the network could read the password. Addresses on the user's own machine or network are exempt, as are logins with an explicit `http://` address, which the user typed or got by pressing Save on such a page. See `docs/SECURITY.md` "Autofill Security".
+
+Login fields inside iframes and web components are not supported in Version 1.0.
+
+The user always submits the form themselves. Submitting it for them (Auto Login) is planned, see [Version 1.x](#version-1x--refinement).
 
 ---
 
 # 6. Password Generator
 
-Clyro shall include a built-in password generator. Users may configure password length, uppercase letters, lowercase letters, numbers, and symbols. Generated passwords use a cryptographically secure random source.
+Clyro shall include a password generator, as a standalone tool on the website. No vault or storage provider is required to use it. Users may configure password length, uppercase letters, lowercase letters, numbers, and symbols. Generated passwords use a cryptographically secure random source.
 
-The generator should be accessible from within the vault interface, during setup, and as a standalone tool on the website (no vault or storage provider required for that surface).
+A generator inside the vault itself is planned, see [Version 1.x](#version-1x--refinement).
 
 ---
 
@@ -460,7 +476,8 @@ Users shall be able to export their vault as an encrypted `.clyro` file, and imp
 Requirements:
 
 - Export produces the same encrypted blob format used for synchronization — never a separately-encrypted or weaker format.
-- Import decrypts and restores a vault, requiring the correct master password.
+- Import decrypts and restores a vault, requiring the master password the file was exported with.
+- Importing replaces the vault on the active Storage Provider. If the new vault can't be created, the old one is put back.
 - This is the **only** backup and recovery mechanism, since there is no account to reset.
 - This is the **only** mechanism for moving a vault from one Storage Provider to another.
 
@@ -602,7 +619,7 @@ The primary objective of Version 1.0 is to deliver a reliable, secure, local-fir
 - First-run Storage Provider picker (Local or Cloud)
 - Local Sync Server (bundled SQLite, pairing-token authenticated)
 - Google Drive and Dropbox storage providers
-- Master password authentication (no account)
+- Master password authentication (no account), and changing the master password
 - True zero-knowledge encryption
 - Synchronization to the active storage provider, with conflict handling
 - Encrypted export / import
@@ -611,8 +628,7 @@ The primary objective of Version 1.0 is to deliver a reliable, secure, local-fir
 - Password vault
 - Vault search
 - Autofill
-- Optional Auto Login
-- Password generator (in-vault and standalone on the website)
+- Password generator (standalone on the website)
 - Full offline access
 
 Version 1.0 intentionally focuses on doing one thing exceptionally well: secure, self-owned password management.
@@ -632,6 +648,8 @@ Potential improvements include:
 - Password import tools (from other managers): shipped in 1.1.0 as CSV import, see §10
 - Improved diagnostics
 - Performance optimizations
+- Password generator inside the vault
+- Optional Auto Login: submitting the login form after filling it, off by default
 
 No major architectural changes should occur during this phase.
 
@@ -887,11 +905,12 @@ The Clyro Version 1.0 release shall be considered complete when all of the follo
 - Credentials are encrypted before leaving the extension.
 - Users can search and manage stored credentials from the full-page vault tab.
 - Multiple accounts for the same website are supported.
+- Users can change their master password. The old one no longer opens the vault, and no login is lost.
 
 ## Password Management
 
 - New credentials can be detected and saved.
-- Existing credentials can be updated.
+- Existing credentials can be updated, and an update never overwrites a different login.
 - Duplicate detection behaves correctly.
 
 ## Autofill
@@ -900,9 +919,10 @@ The Clyro Version 1.0 release shall be considered complete when all of the follo
 - Credential suggestions appear when focusing a login field.
 - Credentials saved for a website are suggested on its subdomains, and never on an unrelated site.
 - A locked vault says so in the dropdown instead of showing nothing.
+- Every matching credential can be reached, however long the list.
 - Selected credentials autofill accurately.
-- Auto Login functions correctly when enabled.
-- Manual login remains the default behavior.
+- New-password fields are never filled. Public `http://` pages are filled only with logins saved for an `http://` address.
+- Clyro never submits a login form.
 
 ## Password Generator
 
@@ -921,6 +941,7 @@ The Clyro Version 1.0 release shall be considered complete when all of the follo
 
 - Export produces a valid encrypted `.clyro` file.
 - Import correctly restores a vault from that file, including into a different Storage Provider than it was exported from.
+- A failed import leaves the vault it would have replaced in place.
 - A CSV export from another password manager imports into the vault, skipping duplicates and rows without a password, and leaving existing items untouched.
 
 ## Website Dashboard
@@ -952,7 +973,7 @@ This glossary defines important terms used throughout the Clyro documentation.
 
 ## Auto Login
 
-An optional feature that automatically submits a login form after credentials have been autofilled.
+A planned, optional feature that submits a login form after credentials have been autofilled. Not part of Version 1.0.
 
 ## Autofill
 
