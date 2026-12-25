@@ -10,6 +10,20 @@ const DEFAULT_SPOTLIGHT_RADIUS = 300;
 const DEFAULT_GLOW_COLOR = '139, 92, 246';
 const MOBILE_BREAKPOINT = 768;
 
+/**
+ * @typedef {object} BentoCard
+ * @property {string} label
+ * @property {string} title
+ * @property {string} [description] Typed out letter by letter.
+ * @property {import('react').ReactNode} [content] Shown at once in place of `description`,
+ *   for text people need to follow (e.g. a list of steps).
+ * @property {import('react').ReactNode} [icon]
+ * @property {import('react').ReactNode} [action]
+ * @property {string} [className] Can carry Tailwind span utilities (e.g. "lg:col-span-2") to size the tile.
+ * @property {string} [glowColor] An "r, g, b" string overriding the grid-wide `glowColor` for this card.
+ */
+
+/** @type {BentoCard[]} */
 const defaultCards = [
   { label: 'Insights', title: 'Analytics', description: 'Track user behavior' },
   { label: 'Overview', title: 'Dashboard', description: 'Centralized data view' },
@@ -63,7 +77,8 @@ const CardContent = ({ card }) => (
     </div>
     <div className="magic-bento-card__content">
       <h2 className="magic-bento-card__title">{card.title}</h2>
-      {card.description && (
+      {card.content}
+      {!card.content && card.description && (
         <div className="magic-bento-card__description-wrap">
           {/* Invisible ghost reserves the final (clamped) height so the typing
               animation can't grow the card mid-type and shove surrounding layout. */}
@@ -473,12 +488,9 @@ const useMobileDetection = () => {
 };
 
 /**
- * `cards` items: { label, title, description?, icon?, action?, className?, glowColor? }.
- * `action` and `icon` are ReactNodes the caller builds (e.g. this project's own
- * `Button`) — this component only projects content into the grid, it doesn't know
- * about the app's own UI primitives. `className` can carry Tailwind span utilities
- * (e.g. "lg:col-span-2 lg:row-span-2") to size a tile within the grid. `glowColor`
- * (an "r, g, b" string) overrides the grid-wide `glowColor` for just that card.
+ * A grid of `BentoCard` tiles. `content`, `action` and `icon` are nodes the caller
+ * builds (e.g. this project's own `Button`) — this component only projects them into
+ * the grid, it doesn't know about the app's own UI primitives.
  */
 const MagicBento = ({
   cards = defaultCards,

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import localFont from 'next/font/local';
 import { Space_Grotesk } from 'next/font/google';
 import MagicBento from '../../../components/MagicBento';
+import ExtensionInstallSteps from '../../../components/ExtensionInstallSteps';
 import { PageHeader } from '../../../components/ui/PageHeader';
 import { InteractiveHoverButton } from '../../../components/ui/interactive-hover-button';
 import { Alert } from '../../../components/ui/Alert';
@@ -13,7 +14,6 @@ import { Tabs } from '../../../components/ui/Tabs';
 import { Icons } from '../../../components/icons';
 import { useExtensionStatus } from '../../../hooks/useExtensionStatus';
 import { openVault } from '../../../lib/extension-bridge';
-import { EXTENSION_INSTALL_STEPS } from '../../../lib/extension-install';
 import { siteConfig } from '../../../lib/site-config';
 import type { ExtensionStatus, SyncProviderId } from '@clyro/shared-types';
 
@@ -80,7 +80,7 @@ export default function DashboardPage() {
         {
           label: 'Extension',
           title: 'Not installed',
-          description: EXTENSION_INSTALL_STEPS.join(' '),
+          content: <ExtensionInstallSteps />,
           icon: <Icons.Download className="h-5 w-5" />,
           action: (
             <InteractiveHoverButton className="px-4 py-1.5 text-sm" href={siteConfig.extensionDownloadUrl}>

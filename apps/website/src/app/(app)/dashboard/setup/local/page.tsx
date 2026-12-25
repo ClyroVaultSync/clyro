@@ -78,7 +78,7 @@ export default function LocalSetupPage() {
               Run the installer. The Local Sync Server starts right away and again every time you sign
               in to Windows — look for the Clyro icon near the clock. It listens on your own machine
               only (<code className="rounded-sm bg-raised px-1.5 py-0.5 font-mono text-xs text-heading">http://localhost:47821</code>)
-              — nothing outside your network can reach it.
+              — nothing outside this computer can reach it.
             </p>
             <p className="text-sm text-body">
               The installer isn’t code-signed yet. Chrome may say the file “isn’t commonly
@@ -87,9 +87,8 @@ export default function LocalSetupPage() {
               <span className="text-heading">More info → Run anyway</span>.
             </p>
             <p className="text-sm text-body">
-              Running the same binary on a home server or VPS instead of pure <code className="rounded-sm bg-raised px-1.5 py-0.5 font-mono text-xs text-heading">localhost</code> is
-              a supported deployment of the identical server — the pairing token in the next step is
-              what keeps that safe.
+              Only a Clyro extension on this same computer can use it. To use one vault on several
+              computers, choose Google Drive or Dropbox instead.
             </p>
           </div>
         </Step>
@@ -152,7 +151,7 @@ export default function LocalSetupPage() {
               isVisible
               variant="warning"
               title="A lost clyro.db is a lost vault"
-              description="The simplest backup is an encrypted export from the extension: one file you can keep anywhere, and the only way to move to Cloud storage later. To copy the database itself, first choose Quit from the tray icon, then copy the whole Clyro folder, including any clyro.db-wal file, which can hold your latest changes."
+              description="The simplest backup is an encrypted export from the extension: one file you can keep anywhere, and the only way to move to Cloud storage later. To copy the database itself, first choose Quit from the tray icon, then copy the whole Clyro folder, not only clyro.db."
             />
           </div>
         </Step>
