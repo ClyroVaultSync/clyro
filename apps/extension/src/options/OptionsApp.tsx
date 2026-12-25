@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import InteractiveHoverButton from "../popup/InteractiveHoverButton";
 import { getDisconnectWarning } from "../popup/disconnectWarning";
+import { ChangeMasterPassword } from "./ChangeMasterPassword";
 import "./OptionsApp.css";
 
 interface SetupState {
@@ -16,6 +17,7 @@ const PROVIDER_LABELS: Record<NonNullable<SetupState["providerId"]>, string> = {
 
 export function OptionsApp() {
   const [state, setState] = useState<SetupState | null>(null);
+  const [vaultExists, setVaultExists] = useState(false);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,10 +29,22 @@ export function OptionsApp() {
       const res = await chrome.runtime.sendMessage({ type: "GET_SETUP_STATE" });
       if (!res.success) throw new Error(res.error?.message || "Failed to fetch storage status");
       setState(res.data);
+      setVaultExists(false);
+      // Asks the storage provider, so the rest of the page doesn't wait for it.
+      if (res.data.providerId) void checkVaultExists();
     } catch (err) {
       setError(err instanceof Error ? err.message : "An unexpected error occurred");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const checkVaultExists = async () => {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "GET_VAULT_EXISTS" });
+      setVaultExists(Boolean(res.success && res.data.exists));
+    } catch {
+      // Without an answer there is just no password section to show.
     }
   };
 
@@ -121,6 +135,8 @@ export function OptionsApp() {
           )}
         </div>
       )}
+
+      {!loading && state?.providerId && vaultExists && <ChangeMasterPassword />}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { setVaultKey, getVaultKey, clearVaultKey } from './sessionStorage';
+import { setVaultKey, getVaultKey, clearVaultKeys, getPreviousVaultKey, retireVaultKey } from './sessionStorage';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockStorage = new Map<string, any>();
@@ -21,9 +21,7 @@ global.chrome = {
         return Object.fromEntries(mockStorage.entries());
       }),
       remove: vi.fn(async (keys: string | string[]) => {
-        if (typeof keys === 'string') {
-          mockStorage.delete(keys);
-        }
+        for (const key of [keys].flat()) mockStorage.delete(key);
       }),
     },
   },
@@ -50,11 +48,26 @@ describe('sessionStorage', () => {
     expect(await getVaultKey()).toBeNull();
   });
 
-  it('clearVaultKey removes the key', async () => {
-    const originalKey = new Uint8Array([1, 2, 3]);
-    await setVaultKey(originalKey);
-    await clearVaultKey();
-    
+  it('clearVaultKeys() removes the key and the previous one', async () => {
+    await setVaultKey(new Uint8Array([1, 2, 3]));
+    await retireVaultKey(new Uint8Array([1, 2, 3]));
+    await setVaultKey(new Uint8Array([4, 5, 6]));
+    await retireVaultKey(new Uint8Array([4, 5, 6]));
+
+    await clearVaultKeys();
+
+    expect(mockStorage.size).toBe(0);
+  });
+
+  it('retireVaultKey() locks the vault but keeps its key aside, until the next key replaces both', async () => {
+    const key = new Uint8Array([1, 2, 3]);
+    await setVaultKey(key);
+
+    await retireVaultKey(key);
     expect(await getVaultKey()).toBeNull();
+    expect(await getPreviousVaultKey()).toEqual(key);
+
+    await setVaultKey(new Uint8Array([4, 5, 6]));
+    expect(await getPreviousVaultKey()).toBeNull();
   });
 });

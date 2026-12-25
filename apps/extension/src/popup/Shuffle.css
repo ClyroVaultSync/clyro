@@ -1,4 +1,12 @@
-@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+/* Press Start 2P, licensed under the SIL Open Font License (fonts/OFL.txt). Bundled, not fetched:
+   loading it from Google Fonts would tell Google each time the popup opens. */
+@font-face {
+  font-family: 'Press Start 2P';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./fonts/press-start-2p-latin.woff2') format('woff2');
+}
 
 .shuffle-parent {
   display: inline-block;

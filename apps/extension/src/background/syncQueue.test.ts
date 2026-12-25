@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
+  peekPendingChanges,
   readPendingChanges,
   writePendingChanges,
   clearPendingChanges,
@@ -90,6 +91,18 @@ describe('syncQueue', () => {
     expect(mockStorage.has('pendingChanges')).toBe(false);
   });
 
+  it('peekPendingChanges() leaves a queue it cannot decrypt alone', async () => {
+    const key = randomKey();
+    await writePendingChanges(key, [change], null);
+
+    expect(await peekPendingChanges(randomKey())).toBeNull();
+    expect(await peekPendingChanges(key)).toEqual([change]);
+  });
+
+  it('peekPendingChanges() tells an empty queue from an unreadable one', async () => {
+    expect(await peekPendingChanges(randomKey())).toEqual([]);
+  });
+
   it('writing an empty queue clears it and stops the retry alarm', async () => {
     const key = randomKey();
     await writePendingChanges(key, [change], 'offline');
@@ -108,6 +121,19 @@ describe('syncQueue', () => {
 
     await writePendingChanges(key, [change], 'Could not reach the Local Sync Server.');
     expect(chrome.alarms.create).toHaveBeenCalledWith(SYNC_RETRY_ALARM, { periodInMinutes: 1 });
+  });
+
+  it('waits longer between retries while attempts keep failing, and starts over with a new save', async () => {
+    const key = randomKey();
+    const periods = () =>
+      vi.mocked(chrome.alarms.create).mock.calls.map((call) => (call as unknown as [string, { periodInMinutes: number }])[1].periodInMinutes);
+
+    for (let i = 0; i < 7; i++) await writePendingChanges(key, [change], 'offline');
+    expect(periods()).toEqual([1, 2, 4, 8, 16, 30, 30]);
+
+    await writePendingChanges(key, [change, change], null);
+    await writePendingChanges(key, [change, change], 'offline');
+    expect(periods().at(-1)).toBe(1);
   });
 
   it('tells open extension pages when an attempt fails or the queue empties, not while a save is in flight', async () => {

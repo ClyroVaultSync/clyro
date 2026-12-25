@@ -82,6 +82,40 @@ describe('LocalProvider', () => {
     expect((result as { error: { code: string } }).error.code).toBe('NETWORK_ERROR');
   });
 
+  it.each([
+    ['an older server, in the format of its web framework', { statusCode: 413, code: 'FST_ERR_CTP_BODY_TOO_LARGE', error: 'Payload Too Large', message: 'x' }],
+    ['a newer server', { success: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'x' } }],
+  ])('explains a vault too large for %s', async (_server, body) => {
+    global.fetch = vi.fn().mockResolvedValue({ status: 413, json: async () => body }) as unknown as typeof fetch;
+    const provider = new LocalProvider(config);
+
+    expect(await provider.updateVault({ encryptedVault: 'e', vaultVersion: 2 })).toEqual({
+      success: false,
+      error: {
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Your vault is too large for this version of the Local Sync Server. Update the server from the Clyro website.',
+      },
+    });
+  });
+
+  it('never answers with an undefined error code, whatever the reply looks like', async () => {
+    const provider = new LocalProvider(config);
+    for (const body of [{ statusCode: 400, error: 'Bad Request', message: 'x' }, { success: false }, {}, null, 'text']) {
+      global.fetch = vi.fn().mockResolvedValue({ status: 400, json: async () => body }) as unknown as typeof fetch;
+      expect(await provider.updateVault({ encryptedVault: 'e', vaultVersion: 2 })).toEqual({
+        success: false,
+        error: { code: 'UNEXPECTED_RESPONSE', message: 'The Local Sync Server gave an unexpected answer (400).' },
+      });
+    }
+  });
+
+  it('treats a successful answer that is not from the API as the server being unreachable', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ status: 200, json: async () => ({ hello: 'world' }) }) as unknown as typeof fetch;
+    const provider = new LocalProvider(config);
+
+    await expect(provider.getVault()).rejects.toBeInstanceOf(ProviderUnreachableError);
+  });
+
   it('createVault() posts the payload', async () => {
     mockFetchOnce({ success: true, data: {} });
     const provider = new LocalProvider(config);

@@ -43,3 +43,8 @@ export async function fetchOrUnreachable(url: string, init: RequestInit | undefi
 export function errorCode(error: unknown, otherwise: string): string {
   return error instanceof ProviderUnreachableError ? NETWORK_ERROR : otherwise;
 }
+
+/** What may be logged about a caught error. Never its message: a JSON parse error quotes the text it failed on, which can be a secret. */
+export function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : 'Unknown error';
+}

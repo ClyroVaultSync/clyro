@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import InteractiveHoverButton from './InteractiveHoverButton';
 import TextType from './TextType';
 
@@ -10,6 +10,16 @@ export default function VaultUnlockView({ onUnlockSuccess }: Props) {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [passwordChanged, setPasswordChanged] = useState(false);
+
+  // The vault can lock itself because its master password was changed on another
+  // device. Without saying so, asking for a password again would look like a bug.
+  useEffect(() => {
+    chrome.runtime
+      .sendMessage({ type: 'GET_VAULT_LOCK_STATUS' })
+      .then((res) => setPasswordChanged(Boolean(res?.success && res.data.passwordChanged)))
+      .catch(() => {});
+  }, []);
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,6 +50,12 @@ export default function VaultUnlockView({ onUnlockSuccess }: Props) {
         style={{ margin: 0, textAlign: 'center', color: '#a0aec0', fontSize: '14px', width: '100%' }}
       />
       
+      {passwordChanged && (
+        <div style={{ background: '#1a1210', color: '#f5f3f1', border: '1px solid rgba(255, 255, 255, 0.1)', padding: '12px', borderRadius: '6px', fontSize: '14px' }}>
+          Your master password was changed. Enter the new one.
+        </div>
+      )}
+
       {error && (
         <div style={{ background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', padding: '12px', borderRadius: '6px', fontSize: '14px' }}>
           {error}

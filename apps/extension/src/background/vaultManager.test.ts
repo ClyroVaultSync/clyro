@@ -6,15 +6,17 @@ import {
   isVaultUnlocked,
   vaultExists,
   getVaultItems,
+  getCachedVaultItems,
   applyChange,
   applyVaultChange,
   syncPendingChanges,
   withPendingChanges,
   type VaultChange,
 } from './vaultManager';
+import { withSyncLock } from './syncQueue';
 import type { VaultItem } from '@clyro/shared-types';
 import { deriveVaultKey, decryptVault, encryptVault, generateSalt } from '@clyro/crypto';
-import { getVaultKey, setVaultKey, clearVaultKey } from '../storage/sessionStorage';
+import { getVaultKey, setVaultKey, clearVaultKeys } from '../storage/sessionStorage';
 import {
   getCachedVaultBlob,
   setCachedVaultBlob,
@@ -36,7 +38,10 @@ vi.mock('@clyro/crypto', () => ({
 vi.mock('../storage/sessionStorage', () => ({
   getVaultKey: vi.fn(),
   setVaultKey: vi.fn(),
-  clearVaultKey: vi.fn(),
+  clearVaultKeys: vi.fn(),
+  getPreviousVaultKey: vi.fn(),
+  setPreviousVaultKey: vi.fn(),
+  retireVaultKey: vi.fn(),
 }));
 
 vi.mock('../storage/localStorage', () => ({
@@ -67,6 +72,7 @@ let storedQueue: PendingChangesRecord | null = null;
 
 function useInMemoryQueue() {
   storedQueue = null;
+  (getCachedVaultBlob as Mock).mockResolvedValue(null);
   (getPendingChangesRecord as Mock).mockImplementation(async () => storedQueue);
   (setPendingChangesRecord as Mock).mockImplementation(async (record: PendingChangesRecord) => {
     storedQueue = record;
@@ -124,6 +130,8 @@ describe('vaultManager', () => {
 
     expect(setVaultKey).not.toHaveBeenCalled();
     expect(result).toEqual({ success: false, error: 'Incorrect master password.' });
+    // The offline copy may be the only good one left, so a vault that didn't open doesn't replace it.
+    expect(setCachedVaultBlob).not.toHaveBeenCalled();
   });
 
   it('unlockVault() falls back to cache when the provider is unreachable', async () => {
@@ -151,13 +159,13 @@ describe('vaultManager', () => {
     expect(deriveVaultKey).not.toHaveBeenCalled();
     expect(result).toEqual({
       success: false,
-      error: 'No vault available. Connect to the Local Sync Server to unlock for the first time.',
+      error: 'No vault available. Connect to your storage to unlock for the first time.',
     });
   });
 
-  it('lockVault() calls clearVaultKey()', async () => {
+  it('lockVault() clears every key', async () => {
     await lockVault();
-    expect(clearVaultKey).toHaveBeenCalled();
+    expect(clearVaultKeys).toHaveBeenCalled();
   });
 
   it('isVaultUnlocked() reflects key presence correctly', async () => {
@@ -202,6 +210,22 @@ describe('vaultManager', () => {
 
     expect(setVaultKey).not.toHaveBeenCalled();
     expect(result).toEqual({ success: false, error: 'A vault already exists on this storage provider.' });
+  });
+
+  it('createVault() waits for a sync under way, which could otherwise put the old vault back in the cache', async () => {
+    const provider = mockProvider();
+    (getActiveProvider as Mock).mockResolvedValue(provider);
+    let finishSync = () => {};
+    const underWay = withSyncLock(() => new Promise<void>((resolve) => (finishSync = resolve)));
+
+    const creating = createVault('new-master-password');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const createdTooSoon = vi.mocked(provider.createVault).mock.calls.length > 0;
+    finishSync();
+    await underWay;
+
+    expect(createdTooSoon).toBe(false);
+    expect(await creating).toEqual({ success: true });
   });
 
   it('createVault() fails cleanly with no provider configured', async () => {
@@ -280,6 +304,8 @@ describe('applyChange()', () => {
   });
 });
 
+const KEY = new Uint8Array(32).fill(7);
+
 /**
  * An unlocked vault whose crypto mocks round-trip as plain JSON, so assertions
  * can read what was written — to the provider and to the offline queue alike.
@@ -287,7 +313,7 @@ describe('applyChange()', () => {
 function setUpUnlockedVault() {
   vi.clearAllMocks();
   useInMemoryQueue();
-  (getVaultKey as Mock).mockResolvedValue('derived-key');
+  (getVaultKey as Mock).mockResolvedValue(KEY);
   (decryptVault as Mock).mockImplementation(async (_key: string, blob: string) => blob);
   (encryptVault as Mock).mockImplementation(async (_key: string, plaintext: string) => plaintext);
 }
@@ -598,6 +624,69 @@ describe('getVaultItems() with changes waiting to sync', () => {
   });
 });
 
+describe('the offline copy after reading the live vault', () => {
+  beforeEach(setUpUnlockedVault);
+
+  const live = { encryptedVault: vaultBlob([item('new')]), vaultSalt: 'salt', vaultVersion: 5 };
+  const older = { encryptedVault: vaultBlob([item('old')]), vaultSalt: 'salt', vaultVersion: 4 };
+
+  it('is brought up to date', async () => {
+    (getActiveProvider as Mock).mockResolvedValue(mockProvider({ getVault: vi.fn().mockResolvedValue(live) }));
+    (getCachedVaultBlob as Mock).mockResolvedValue(older);
+
+    await getVaultItems();
+    await backgroundSyncsSettled();
+
+    expect(setCachedVaultBlob).toHaveBeenCalledWith(live.encryptedVault, 5, 'salt');
+  });
+
+  it('is left alone when a save replaced it while the read was on its way', async () => {
+    (getActiveProvider as Mock).mockResolvedValue(mockProvider({ getVault: vi.fn().mockResolvedValue(older) }));
+    (getCachedVaultBlob as Mock).mockResolvedValueOnce(older).mockResolvedValue(live);
+
+    await getVaultItems();
+    await backgroundSyncsSettled();
+
+    expect(setCachedVaultBlob).not.toHaveBeenCalled();
+  });
+
+  it('is not brought back once the vault was locked or disconnected', async () => {
+    (getActiveProvider as Mock).mockResolvedValue(mockProvider({ getVault: vi.fn().mockResolvedValue(live) }));
+    (getCachedVaultBlob as Mock).mockResolvedValue(null);
+    (getVaultKey as Mock).mockResolvedValueOnce(KEY).mockResolvedValue(null);
+
+    await getVaultItems();
+    await backgroundSyncsSettled();
+
+    expect(setCachedVaultBlob).not.toHaveBeenCalled();
+  });
+});
+
+describe('getCachedVaultItems()', () => {
+  beforeEach(setUpUnlockedVault);
+
+  it('answers from this device alone, queued changes included', async () => {
+    const provider = mockProvider();
+    (getActiveProvider as Mock).mockResolvedValue(provider);
+    (getCachedVaultBlob as Mock).mockResolvedValue({ encryptedVault: vaultBlob([item('a')]), vaultSalt: 'salt', vaultVersion: 2 });
+    queueChanges([{ upsert: [item('saved-offline')] }]);
+
+    expect((await getCachedVaultItems())?.map((i) => i.id)).toEqual(['a', 'saved-offline']);
+    expect(provider.getVault).not.toHaveBeenCalled();
+  });
+
+  it('is null when locked, when there is no copy, and when the copy does not open', async () => {
+    (getCachedVaultBlob as Mock).mockResolvedValue(null);
+    expect(await getCachedVaultItems()).toBeNull();
+
+    (getCachedVaultBlob as Mock).mockResolvedValue({ encryptedVault: 'x', vaultSalt: 'salt', vaultVersion: 2 });
+    expect(await getCachedVaultItems()).toBeNull();
+
+    (getVaultKey as Mock).mockResolvedValue(null);
+    expect(await getCachedVaultItems()).toBeNull();
+  });
+});
+
 describe('syncPendingChanges()', () => {
   beforeEach(setUpUnlockedVault);
 
@@ -622,6 +711,19 @@ describe('syncPendingChanges()', () => {
 
     expect(status).toEqual({ pendingCount: 1, lastError: 'Could not reach the Local Sync Server.' });
     expect(chrome.alarms.create).toHaveBeenCalled();
+  });
+
+  it('spaces out its retries, unless the user asked for this one', async () => {
+    queueChanges([{ upsert: [item('x')] }]);
+    (getActiveProvider as Mock).mockResolvedValue(mockProvider({ getVault: unreachable() }));
+
+    await syncPendingChanges();
+    await syncPendingChanges();
+    await syncPendingChanges();
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('clyro-sync-retry', { periodInMinutes: 4 });
+
+    await syncPendingChanges({ retrySoon: true });
+    expect(chrome.alarms.create).toHaveBeenLastCalledWith('clyro-sync-retry', { periodInMinutes: 1 });
   });
 
   it('sends nothing while the vault is locked, and stops the retry alarm', async () => {

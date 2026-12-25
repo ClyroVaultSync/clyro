@@ -26,12 +26,14 @@ export async function clearCachedVaultBlob(): Promise<void> {
  * `encryptedChanges` is encrypted with the vault key (see background/syncQueue.ts)
  * and is the only copy of those changes until they sync. `count` and `lastError`
  * are deliberately left readable — neither is secret — so the "waiting to sync"
- * notice can be shown without the vault key.
+ * notice can be shown without the vault key. `failedAttempts` spaces out the
+ * retries; records written before 1.2.0 don't have it.
  */
 export interface PendingChangesRecord {
   encryptedChanges: string;
   count: number;
   lastError: string | null;
+  failedAttempts?: number;
 }
 
 export async function setPendingChangesRecord(record: PendingChangesRecord): Promise<void> {

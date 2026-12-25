@@ -5,8 +5,9 @@
  * known Chromium quirk for that window type. This page doesn't have that
  * problem, so the popup routes copy requests here via the background worker.
  */
-chrome.runtime.onMessage.addListener((message: { type?: string; text?: string }, _sender, sendResponse) => {
-  if (message?.type !== 'OFFSCREEN_COPY_TEXT') return undefined;
+chrome.runtime.onMessage.addListener((message: { type?: string; text?: string }, sender, sendResponse) => {
+  // Only the background worker asks for this, and unlike a content script it has no tab.
+  if (message?.type !== 'OFFSCREEN_COPY_TEXT' || sender.tab) return undefined;
   writeToClipboard(message.text ?? '').then(sendResponse);
   return true;
 });

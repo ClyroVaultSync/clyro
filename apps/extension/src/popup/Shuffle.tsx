@@ -4,6 +4,8 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { SplitText as GSAPSplitText } from 'gsap/SplitText';
 import { useGSAP } from '@gsap/react';
 import './Shuffle.css';
+// Puts the font's licence into the built extension, which has to include it wherever it includes the font.
+import './fonts/OFL.txt?url&no-inline';
 
 gsap.registerPlugin(ScrollTrigger, GSAPSplitText, useGSAP);
 

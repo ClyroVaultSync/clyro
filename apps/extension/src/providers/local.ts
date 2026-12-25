@@ -25,7 +25,17 @@ type ApiResponse<T> =
   | { success: true; data: T }
   | { success: false; error: { code: string; message: string; details?: unknown } };
 
-/** Any failure to get a JSON answer back — the server off, hung, or erroring — reads as NETWORK_ERROR, which vaultManager treats as "keep the change queued". */
+const NO_ANSWER: ApiResponse<never> = {
+  success: false,
+  error: { code: NETWORK_ERROR, message: 'Could not reach the Local Sync Server.' },
+};
+
+/**
+ * Any failure to get an answer back — the server off, hung, or erroring, or something
+ * else on its port — reads as NETWORK_ERROR, which vaultManager treats as "keep the
+ * change queued". A 4xx is the server refusing, even when Fastify itself answers in
+ * its own format rather than the API's.
+ */
 async function request<T>(config: LocalProviderConfig, path: string, init?: RequestInit): Promise<ApiResponse<T>> {
   try {
     const res = await fetchOrUnreachable(
@@ -40,10 +50,24 @@ async function request<T>(config: LocalProviderConfig, path: string, init?: Requ
       },
       'the Local Sync Server'
     );
-    return (await res.json()) as ApiResponse<T>;
+    if (res.status === 413) {
+      const message = 'Your vault is too large for this version of the Local Sync Server. Update the server from the Clyro website.';
+      return { success: false, error: { code: 'PAYLOAD_TOO_LARGE', message } };
+    }
+
+    const body: unknown = await res.json();
+    if (isApiResponse<T>(body)) return body;
+    if (res.status < 400) return NO_ANSWER;
+    const message = `The Local Sync Server gave an unexpected answer (${res.status}).`;
+    return { success: false, error: { code: 'UNEXPECTED_RESPONSE', message } };
   } catch {
-    return { success: false, error: { code: NETWORK_ERROR, message: 'Could not reach the Local Sync Server.' } };
+    return NO_ANSWER;
   }
+}
+
+function isApiResponse<T>(body: unknown): body is ApiResponse<T> {
+  const reply = body as Partial<{ success: boolean; error: { code?: unknown } }> | null;
+  return reply?.success === true || (reply?.success === false && typeof reply.error?.code === 'string');
 }
 
 /** Talks to the real Local Sync Server API in docs/API.md — pairing-token auth, optimistic-concurrency vault storage. */

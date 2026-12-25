@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { handleMessage } from './index';
+import { handleMessage as handleMessageFrom } from './index';
 import {
   createVault,
   unlockVault,
@@ -9,6 +9,9 @@ import {
   getVaultItems,
   applyVaultChange,
   syncPendingChanges,
+  changeMasterPassword,
+  wasPasswordChanged,
+  broadcastVaultLocked,
 } from './vaultManager';
 import { getSyncStatus, clearPendingChanges } from './syncQueue';
 import {
@@ -22,9 +25,12 @@ import {
   clearDropboxConfig,
 } from '../providers';
 import { exportVault, importVault } from '../services/exportImport';
-import { clearVaultKey } from '../storage/sessionStorage';
+import { clearVaultKeys } from '../storage/sessionStorage';
 import { clearCachedVaultBlob } from '../storage/localStorage';
+import { findMatchingCredentials, getCredentialForFill } from './autofill';
+import { noteUsername, stashLogin, peekPendingLogin, savePendingLogin, dismissPendingLogin } from './pendingLogins';
 import type { BackgroundMessage } from './messages';
+import messagesSource from './messages.ts?raw';
 
 vi.mock('./vaultManager', () => ({
   createVault: vi.fn(),
@@ -35,12 +41,32 @@ vi.mock('./vaultManager', () => ({
   getVaultItems: vi.fn(),
   applyVaultChange: vi.fn(),
   syncPendingChanges: vi.fn(),
+  changeMasterPassword: vi.fn(),
+  wasPasswordChanged: vi.fn(),
+  broadcastVaultLocked: vi.fn(),
 }));
 
 vi.mock('./syncQueue', () => ({
   getSyncStatus: vi.fn(),
   clearPendingChanges: vi.fn(),
+  withSyncLock: vi.fn((task: () => Promise<unknown>) => task()),
   SYNC_RETRY_ALARM: 'clyro-sync-retry',
+}));
+
+vi.mock('./autofill', () => ({
+  findMatchingCredentials: vi.fn(),
+  getCredentialForFill: vi.fn().mockResolvedValue({ success: false, error: { code: 'NOT_FOUND', message: '' } }),
+}));
+
+vi.mock('./pendingLogins', () => ({
+  noteUsername: vi.fn().mockResolvedValue(undefined),
+  stashLogin: vi.fn(),
+  peekPendingLogin: vi.fn(),
+  savePendingLogin: vi.fn(),
+  dismissPendingLogin: vi.fn(),
+  dropTabLogins: vi.fn(),
+  dropExpiredLogins: vi.fn(),
+  PENDING_LOGIN_ALARM: 'clyro-pending-login-expiry',
 }));
 
 vi.mock('../providers', () => ({
@@ -60,7 +86,7 @@ vi.mock('../services/exportImport', () => ({
 }));
 
 vi.mock('../storage/sessionStorage', () => ({
-  clearVaultKey: vi.fn(),
+  clearVaultKeys: vi.fn(),
 }));
 
 vi.mock('../storage/localStorage', () => ({
@@ -71,6 +97,7 @@ vi.mock('./bridge', () => ({}));
 
 global.chrome = {
   runtime: {
+    id: 'test-id',
     sendMessage: vi.fn().mockResolvedValue(undefined),
     getURL: vi.fn((path: string) => `chrome-extension://test-id/${path}`),
   },
@@ -80,6 +107,14 @@ global.chrome = {
   },
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 } as any;
+
+type Sender = chrome.runtime.MessageSender;
+const tab = { id: 5 } as chrome.tabs.Tab;
+
+const popup: Sender = { id: 'test-id', origin: 'chrome-extension://test-id', url: 'chrome-extension://test-id/index.html' };
+const contentScript: Sender = { id: 'test-id', origin: 'https://example.com', url: 'https://example.com/login', tab, frameId: 0 };
+
+const handleMessage = (message: BackgroundMessage) => handleMessageFrom(message, popup);
 
 describe('Background message routing', () => {
   beforeEach(() => {
@@ -182,91 +217,28 @@ describe('Background message routing', () => {
 
     const response = await handleMessage({ type: 'SYNC_NOW' });
 
-    expect(syncPendingChanges).toHaveBeenCalled();
+    expect(syncPendingChanges).toHaveBeenCalledWith({ retrySoon: true });
     expect(response).toEqual({ success: true, data: { pendingCount: 0, lastError: null, providerId: 'dropbox' } });
   });
 
-  it('FIND_MATCHING_CREDENTIALS filters vault items by domain', async () => {
-    (isVaultUnlocked as Mock).mockResolvedValue(true);
-    (getVaultItems as Mock).mockResolvedValue({
-      success: true,
-      data: [
-        { id: '1', name: 'A', url: 'https://www.example.com/login', username: 'a', password: 'p', createdAt: '', updatedAt: '' },
-        { id: '2', name: 'B', url: 'other.com', username: 'b', password: 'p', createdAt: '', updatedAt: '' },
-      ],
-    });
-
-    const response = await handleMessage({ type: 'FIND_MATCHING_CREDENTIALS', domain: 'example.com' });
-
-    expect(response.success).toBe(true);
-    expect((response as { success: true; data: unknown[] }).data).toHaveLength(1);
-  });
-
-  it('FIND_MATCHING_CREDENTIALS offers a login saved for a site on its sign-in subdomain', async () => {
-    (isVaultUnlocked as Mock).mockResolvedValue(true);
-    (getVaultItems as Mock).mockResolvedValue({
-      success: true,
-      data: [{ id: '1', name: 'SteelSeries', url: 'steelseries.com', username: 'a', password: 'p', createdAt: '', updatedAt: '' }],
-    });
-
-    const response = await handleMessage({ type: 'FIND_MATCHING_CREDENTIALS', domain: 'accounts.steelseries.com' });
-
-    expect((response as { success: true; data: unknown[] }).data).toHaveLength(1);
-  });
-
-  it('FIND_MATCHING_CREDENTIALS tells the page when the vault is locked', async () => {
+  it('GET_VAULT_LOCK_STATUS says when a changed master password is what locked it', async () => {
     (isVaultUnlocked as Mock).mockResolvedValue(false);
-    (getActiveProviderId as Mock).mockResolvedValue('google-drive');
+    (wasPasswordChanged as Mock).mockResolvedValue(true);
 
-    const response = await handleMessage({ type: 'FIND_MATCHING_CREDENTIALS', domain: 'example.com' });
-
-    expect(response).toMatchObject({ success: false, error: { code: 'VAULT_LOCKED' } });
-    expect(getVaultItems).not.toHaveBeenCalled();
-  });
-
-  it('FIND_MATCHING_CREDENTIALS stays silent before a storage provider is set up', async () => {
-    (isVaultUnlocked as Mock).mockResolvedValue(false);
-    (getActiveProviderId as Mock).mockResolvedValue(null);
-    (getVaultItems as Mock).mockResolvedValue({ success: false, error: 'Vault is locked.' });
-
-    const response = await handleMessage({ type: 'FIND_MATCHING_CREDENTIALS', domain: 'example.com' });
-
-    expect(response).toMatchObject({ success: false, error: { code: 'FIND_MATCHING_CREDENTIALS_FAILED' } });
-  });
-
-  it('SAVE_NEW_CREDENTIAL adds a new item when no duplicate exists', async () => {
-    (getVaultItems as Mock).mockResolvedValue({ success: true, data: [] });
-    (applyVaultChange as Mock).mockResolvedValue({ success: true, synced: true });
-
-    const response = await handleMessage({
-      type: 'SAVE_NEW_CREDENTIAL',
-      item: { name: 'Example', url: 'example.com', username: 'me', password: 'pw' },
-    });
-
-    expect(applyVaultChange).toHaveBeenCalledWith({
-      upsert: [expect.objectContaining({ username: 'me', url: 'example.com' })],
-    });
-    expect(response).toEqual({ success: true, data: { updated: false, synced: true } });
-  });
-
-  it('SAVE_NEW_CREDENTIAL updates the existing item instead of duplicating it', async () => {
-    (getVaultItems as Mock).mockResolvedValue({
+    expect(await handleMessage({ type: 'GET_VAULT_LOCK_STATUS' })).toEqual({
       success: true,
-      data: [{ id: 'existing-1', name: 'Old', url: 'example.com', username: 'me', password: 'old', createdAt: 't0', updatedAt: 't0' }],
+      data: { unlocked: false, passwordChanged: true },
     });
-    (applyVaultChange as Mock).mockResolvedValue({ success: true, synced: false });
+  });
 
-    const response = await handleMessage({
-      type: 'SAVE_NEW_CREDENTIAL',
-      item: { name: 'Example', url: 'example.com', username: 'me', password: 'newpw' },
-    });
+  it('CHANGE_MASTER_PASSWORD passes both passwords on, and the reason back', async () => {
+    const message = { type: 'CHANGE_MASTER_PASSWORD', currentPassword: 'old', newPassword: 'new' } as const;
+    (changeMasterPassword as Mock).mockResolvedValueOnce({ success: true });
+    expect(await handleMessage(message)).toEqual({ success: true });
+    expect(changeMasterPassword).toHaveBeenCalledWith('old', 'new');
 
-    // An upsert carrying the existing id, so the retry can re-apply it to a newer
-    // vault without the surrounding items ever being re-sent.
-    const change = (applyVaultChange as Mock).mock.calls[0][0];
-    expect(change.upsert).toHaveLength(1);
-    expect(change.upsert[0]).toEqual(expect.objectContaining({ id: 'existing-1', password: 'newpw', createdAt: 't0' }));
-    expect(response).toEqual({ success: true, data: { updated: true, synced: false } });
+    (changeMasterPassword as Mock).mockResolvedValueOnce({ success: false, code: 'WRONG_PASSWORD', error: 'No.' });
+    expect(await handleMessage(message)).toEqual({ success: false, error: { code: 'WRONG_PASSWORD', message: 'No.' } });
   });
 
   it('GET_SETUP_STATE reports no provider when none is configured', async () => {
@@ -354,7 +326,7 @@ describe('Background message routing', () => {
     expect(clearLocalConfig).toHaveBeenCalled();
     expect(clearGoogleDriveConfig).toHaveBeenCalled();
     expect(clearDropboxConfig).toHaveBeenCalled();
-    expect(clearVaultKey).toHaveBeenCalled();
+    expect(clearVaultKeys).toHaveBeenCalled();
     expect(clearCachedVaultBlob).toHaveBeenCalled();
     expect(clearPendingChanges).toHaveBeenCalled();
     expect(chrome.tabs.query).toHaveBeenCalledWith({ url: expect.stringContaining('vault.html') });
@@ -372,7 +344,7 @@ describe('Background message routing', () => {
     const response = await handleMessage({ type: 'LOCK_VAULT' });
 
     expect(lockVault).toHaveBeenCalled();
-    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'VAULT_LOCKED' });
+    expect(broadcastVaultLocked).toHaveBeenCalled();
     expect(response).toEqual({ success: true });
   });
 
@@ -392,5 +364,151 @@ describe('Background message routing', () => {
 
     expect(importVault).toHaveBeenCalledWith('{}', 'pw');
     expect(response).toEqual({ success: true });
+  });
+});
+
+describe('who may send what', () => {
+  /**
+   * Every message type and who may send it. A new type has to be added here on
+   * purpose: the first test below fails until it is.
+   */
+  const SENDER_FOR: Record<BackgroundMessage['type'], 'extension page' | 'content script'> = {
+    CREATE_VAULT: 'extension page',
+    UNLOCK_VAULT: 'extension page',
+    LOCK_VAULT: 'extension page',
+    CHANGE_MASTER_PASSWORD: 'extension page',
+    GET_VAULT_LOCK_STATUS: 'extension page',
+    GET_VAULT_EXISTS: 'extension page',
+    GET_VAULT_ITEMS: 'extension page',
+    SAVE_VAULT_CHANGE: 'extension page',
+    GET_SYNC_STATUS: 'extension page',
+    SYNC_NOW: 'extension page',
+    GET_SETUP_STATE: 'extension page',
+    SET_LOCAL_PROVIDER: 'extension page',
+    CONNECT_GOOGLE_DRIVE: 'extension page',
+    CONNECT_DROPBOX: 'extension page',
+    CLEAR_PROVIDER: 'extension page',
+    EXPORT_VAULT: 'extension page',
+    IMPORT_VAULT: 'extension page',
+    COPY_TO_CLIPBOARD: 'extension page',
+    FIND_MATCHING_CREDENTIALS: 'content script',
+    GET_CREDENTIAL_FOR_FILL: 'content script',
+    NOTE_USERNAME: 'content script',
+    STASH_PENDING_CREDENTIAL: 'content script',
+    PEEK_PENDING_CREDENTIAL: 'content script',
+    SAVE_PENDING_CREDENTIAL: 'content script',
+    DISMISS_PENDING_CREDENTIAL: 'content script',
+  };
+
+  const forbidden = { success: false, error: { code: 'FORBIDDEN', message: 'This page is not allowed to do that.' } };
+  const send = (type: string, sender: Sender) => handleMessageFrom({ type } as unknown as BackgroundMessage, sender);
+  const isRefused = async (type: string, sender: Sender) => JSON.stringify(await send(type, sender)) === JSON.stringify(forbidden);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('covers every message type in messages.ts', () => {
+    const declared = [...messagesSource.matchAll(/^\s*\| \{ type: '([A-Z_]+)'/gm)].map((match) => match[1]);
+    expect(declared.length).toBeGreaterThan(20);
+    expect(Object.keys(SENDER_FOR).sort()).toEqual(declared.sort());
+  });
+
+  it.each(Object.entries(SENDER_FOR))('%s is for an %s only', async (type, allowed) => {
+    expect(await isRefused(type, popup)).toBe(allowed !== 'extension page');
+    expect(await isRefused(type, contentScript)).toBe(allowed !== 'content script');
+  });
+
+  it('a type nobody classified is refused from a web page', async () => {
+    for (const type of ['BRAND_NEW_MESSAGE', 'constructor', 'toString', '__proto__']) {
+      expect(await send(type, contentScript)).toEqual(forbidden);
+    }
+  });
+
+  it.each<[string, Sender]>([
+    ['another extension', { ...contentScript, id: 'other-id' }],
+    ['a frame inside the page', { ...contentScript, frameId: 3 }],
+    ['a sender without a tab', { ...contentScript, tab: undefined }],
+    ['a sandboxed or data: page', { ...contentScript, origin: 'null' }],
+    ['a page that is not on the web', { ...contentScript, origin: 'file://' }],
+    ['a sender without an origin', { ...contentScript, origin: undefined }],
+  ])('%s cannot use the autofill messages', async (_who, sender) => {
+    expect(await send('FIND_MATCHING_CREDENTIALS', sender)).toEqual(forbidden);
+    expect(findMatchingCredentials).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Sender]>([
+    ['another extension', { ...popup, id: 'other-id' }],
+    ["another extension's page", { ...popup, origin: 'chrome-extension://other-id' }],
+    ['a page whose address only starts like this extension', { ...popup, origin: 'chrome-extension://test-id.example.com' }],
+    ['a web page claiming no origin', { ...contentScript, origin: undefined }],
+  ])('%s cannot use the vault messages', async (_who, sender) => {
+    expect(await send('GET_VAULT_ITEMS', sender)).toEqual(forbidden);
+    expect(getVaultItems).not.toHaveBeenCalled();
+  });
+
+  it('accepts the vault page and the options page, which run in tabs', async () => {
+    (getVaultItems as Mock).mockResolvedValue({ success: true, data: [] });
+
+    expect(await send('GET_VAULT_ITEMS', { ...popup, tab, frameId: 0 })).toEqual({ success: true, data: [] });
+    expect(await send('GET_VAULT_ITEMS', { ...popup, origin: undefined })).toEqual({ success: true, data: [] });
+  });
+
+  it('takes the site and the tab from the sender, whatever the message says', async () => {
+    const claims = { domain: 'bank.example', origin: 'https://bank.example', url: 'https://bank.example', tabId: 99 };
+    const say = (message: object) => handleMessageFrom({ ...claims, ...message } as unknown as BackgroundMessage, contentScript);
+
+    await say({ type: 'FIND_MATCHING_CREDENTIALS' });
+    await say({ type: 'GET_CREDENTIAL_FOR_FILL', id: 'x' });
+    await say({ type: 'NOTE_USERNAME', username: 'me' });
+    await say({ type: 'STASH_PENDING_CREDENTIAL', username: 'me', password: 'pw' });
+    await say({ type: 'PEEK_PENDING_CREDENTIAL' });
+    await say({ type: 'SAVE_PENDING_CREDENTIAL' });
+    await say({ type: 'DISMISS_PENDING_CREDENTIAL' });
+
+    expect(findMatchingCredentials).toHaveBeenCalledWith('https://example.com');
+    expect(getCredentialForFill).toHaveBeenCalledWith('x', 'https://example.com');
+    expect(noteUsername).toHaveBeenCalledWith(5, 'https://example.com', 'me');
+    expect(stashLogin).toHaveBeenCalledWith(5, 'https://example.com', 'me', 'pw');
+    expect(peekPendingLogin).toHaveBeenCalledWith(5);
+    expect(savePendingLogin).toHaveBeenCalledWith(5);
+    expect(dismissPendingLogin).toHaveBeenCalledWith(5);
+  });
+
+  it('notes whose login was filled, for a password change that follows without a username', async () => {
+    const filled = { success: true, data: { username: 'filled-user', password: 'pw' } } as const;
+    vi.mocked(getCredentialForFill).mockResolvedValueOnce(filled);
+
+    expect(await handleMessageFrom({ type: 'GET_CREDENTIAL_FOR_FILL', id: 'x' }, contentScript)).toEqual(filled);
+
+    expect(noteUsername).toHaveBeenCalledWith(5, 'https://example.com', 'filled-user');
+  });
+
+  it('fills even if that could not be noted, and notes nothing when it does not fill', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const filled = { success: true, data: { username: 'filled-user', password: 'pw' } } as const;
+    vi.mocked(getCredentialForFill).mockResolvedValueOnce(filled);
+    vi.mocked(noteUsername).mockRejectedValueOnce(new Error('quota'));
+    expect(await handleMessageFrom({ type: 'GET_CREDENTIAL_FOR_FILL', id: 'x' }, contentScript)).toEqual(filled);
+
+    vi.mocked(noteUsername).mockClear();
+    await handleMessageFrom({ type: 'GET_CREDENTIAL_FOR_FILL', id: 'x' }, contentScript);
+    await handleMessageFrom({ type: 'NOTE_USERNAME', username: '' }, contentScript);
+    expect(noteUsername).not.toHaveBeenCalled();
+  });
+
+  it('keeps anything but text out of a login that may end up in the vault', async () => {
+    await handleMessageFrom({ type: 'STASH_PENDING_CREDENTIAL', username: {}, password: ['x'] } as unknown as BackgroundMessage, contentScript);
+
+    expect(stashLogin).toHaveBeenCalledWith(5, 'https://example.com', '', '');
+  });
+
+  it('never logs what an unexpected error says, since it can quote a secret', async () => {
+    (getVaultItems as Mock).mockRejectedValue(new SyntaxError('Unexpected token h, "hunter2" is not valid JSON'));
+
+    expect(await send('GET_VAULT_ITEMS', popup)).toMatchObject({ success: false, error: { code: 'INTERNAL_ERROR' } });
+
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('hunter2');
   });
 });

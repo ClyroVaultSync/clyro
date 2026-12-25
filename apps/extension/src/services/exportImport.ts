@@ -2,8 +2,10 @@ import { deriveVaultKey, decryptVault } from '@clyro/crypto';
 import { getVaultKey, setVaultKey } from '../storage/sessionStorage';
 import { getCachedVaultBlob, setCachedVaultBlob } from '../storage/localStorage';
 import { getActiveProvider } from '../providers';
-import { withPendingChanges } from '../background/vaultManager';
-import { clearPendingChanges, getSyncStatus } from '../background/syncQueue';
+import { ProviderUnreachableError } from '../providers/errors';
+import { readVault, withPendingChanges } from '../background/vaultManager';
+import { clearPendingChanges, getSyncStatus, withSyncLock } from '../background/syncQueue';
+import type { SyncProvider, VaultPayload } from '@clyro/shared-types';
 
 /**
  * The .clyro export file shape. Every field is already encrypted or non-secret
@@ -58,11 +60,11 @@ export async function exportVault(): Promise<{ success: boolean; data?: VaultExp
   }
 
   const provider = await getActiveProvider();
-  let vault: { encryptedVault: string; vaultVersion: number; vaultSalt: string } | null = null;
+  let vault: VaultPayload | null = null;
 
   if (provider) {
     try {
-      vault = await provider.getVault();
+      vault = await readVault(provider);
     } catch {
       // fall through to cache
     }
@@ -107,29 +109,79 @@ export async function importVault(rawFileContents: string, masterPassword: strin
     return { success: false, error: 'Incorrect master password for this export file.' };
   }
 
-  const provider = await getActiveProvider();
-  if (!provider) return { success: false, error: 'No storage provider configured.' };
+  return withSyncLock(async () => {
+    const provider = await getActiveProvider();
+    if (!provider) return { success: false, error: 'No storage provider configured.' };
 
-  const existing = await provider.getVault().catch(() => null);
+    const imported: VaultPayload = {
+      encryptedVault: file.encryptedVault,
+      vaultVersion: file.vaultVersion,
+      vaultSalt: file.vaultSalt,
+    };
+    const error = await replaceStoredVault(provider, imported);
+    if (error) return { success: false, error };
+
+    // Anything still queued was made against the vault this import just replaced.
+    await clearPendingChanges();
+    await setCachedVaultBlob(imported.encryptedVault, imported.vaultVersion, imported.vaultSalt);
+    await setVaultKey(key);
+    return { success: true };
+  });
+}
+
+const COPY_ON_THIS_DEVICE =
+  'This device still has an encrypted copy of it: open Clyro Settings and use "Export Encrypted Vault" now, before doing anything else.';
+
+/**
+ * Puts `imported` in place of the vault the provider holds. Returns what went
+ * wrong, or null. A provider has no "replace": the old vault is deleted and the
+ * new one created, so the old one is kept in the offline cache for the moment
+ * the provider holds neither, and put back if the second half fails.
+ */
+async function replaceStoredVault(provider: SyncProvider, imported: VaultPayload): Promise<string | null> {
+  let existing: VaultPayload | null;
+  try {
+    existing = await readVault(provider);
+  } catch (error) {
+    // "Can't be read" is not "there isn't one": there may be a vault here the user would lose.
+    const reason = error instanceof ProviderUnreachableError ? error.message : 'Could not check your storage for an existing vault.';
+    return `${reason} Nothing was changed.`;
+  }
+
   if (existing) {
+    await setCachedVaultBlob(existing.encryptedVault, existing.vaultVersion, existing.vaultSalt);
     const deleted = await provider.deleteVault();
     if (!deleted.success) {
-      return { success: false, error: deleted.error.message || 'Failed to replace the existing vault.' };
+      // An unanswered delete can still have worked, so what the storage holds decides.
+      const stored = await storedVault(provider);
+      const reason = deleted.error.message || 'Failed to replace the existing vault.';
+      if (stored === 'unknown') return `${reason} Your previous vault may already have been removed. ${COPY_ON_THIS_DEVICE}`;
+      if (stored) return `${reason} Nothing was changed.`;
     }
   }
 
-  const created = await provider.createVault({
-    encryptedVault: file.encryptedVault,
-    vaultVersion: file.vaultVersion,
-    vaultSalt: file.vaultSalt,
-  });
-  if (!created.success) {
-    return { success: false, error: created.error.message || 'Failed to import vault.' };
-  }
+  const failure = await createVaultIn(provider, imported);
+  if (!failure || !existing) return failure;
 
-  await setCachedVaultBlob(file.encryptedVault, file.vaultVersion, file.vaultSalt);
-  await setVaultKey(key);
-  // Anything still queued was made against the vault this import just replaced.
-  await clearPendingChanges();
-  return { success: true };
+  return (await createVaultIn(provider, existing))
+    ? `${failure} Your previous vault could not be put back either. ${COPY_ON_THIS_DEVICE}`
+    : `${failure} Your previous vault was put back, so nothing was changed.`;
+}
+
+/** Returns why the vault isn't stored, or null if it is. An unanswered create can still have worked, so that's checked. */
+async function createVaultIn(provider: SyncProvider, vault: VaultPayload): Promise<string | null> {
+  const created = await provider.createVault(vault);
+  if (created.success) return null;
+
+  const stored = await storedVault(provider);
+  if (stored !== 'unknown' && stored?.encryptedVault === vault.encryptedVault) return null;
+  return created.error.message || 'Failed to import vault.';
+}
+
+async function storedVault(provider: SyncProvider): Promise<VaultPayload | null | 'unknown'> {
+  try {
+    return await readVault(provider);
+  } catch {
+    return 'unknown';
+  }
 }

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import InteractiveHoverButton from "./InteractiveHoverButton";
+import { MIN_MASTER_PASSWORD_LENGTH, newPasswordProblem } from "../services/masterPassword";
 
 interface Props {
   onVaultCreated: () => void;
@@ -15,12 +16,9 @@ export default function CreateVaultView({ onVaultCreated }: Props) {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (password.length < 8) {
-      setError("Master password must be at least 8 characters long.");
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+    const problem = newPasswordProblem(password, confirmPassword);
+    if (problem) {
+      setError(problem);
       return;
     }
 
@@ -120,7 +118,7 @@ export default function CreateVaultView({ onVaultCreated }: Props) {
         >
           <input
             type="password"
-            placeholder="Master Password (min 8 chars)"
+            placeholder={`Master Password (min ${MIN_MASTER_PASSWORD_LENGTH} chars)`}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
